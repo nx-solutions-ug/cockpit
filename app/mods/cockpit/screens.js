@@ -99,6 +99,13 @@ export function nodeOf(id, tree = layout()) {
   return null;
 }
 
+/** Whether the shown layout's stack holds this child beside cockpit's own screens: a block of the person's own. */
+export function ownScreen(child, tree = layout()) {
+  const s = screens();
+  if (!child || child === s.inner?.screen || s.list.some((x) => x.child === child)) return false;
+  return (nodeOf(s.stack, tree)?.children ?? []).some((c) => c.id === child);
+}
+
 /** Whether a block showing one agent alone (`{agent: "focused"}`) is on screen: not hidden, nor a stack's other child. */
 function agentBlockShown(node, visible = true) {
   if (!visible || !node || typeof node !== "object" || node.hidden) return false;

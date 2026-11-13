@@ -12,7 +12,7 @@ const folder = new URL("mods/cockpit/", app);
 // The mod loaded in a VM with Herdr's natives stubbed. Every effect a command could have is recorded: hub actions and
 // requests, cockpit CLI runs, Herdr commands run, overlays opened, shared values set. `sandbox` says what the window's
 // own environment holds (person.js's testKeys).
-async function fixture({ layout = "cockpit", shown = "home", sandbox = false, focusedPane = { terminal: "t3", agent: "t3" }, spacesList = [] } = {}) {
+async function fixture({ layout = "cockpit", shown = "home", sandbox = false, focusedPane = { terminal: "t3", agent: "t3" }, spacesList = [], own = [] } = {}) {
   const acts = [], requests = [], clis = [], calls = [], notices = [], overlays = [], urls = [], sets = [];
   const shared = { layout, "cockpit.app": shown };
   const tree = () => {
@@ -21,7 +21,7 @@ async function fixture({ layout = "cockpit", shown = "home", sandbox = false, fo
       const inner = now === "chat" || now === "tab";
       return { id: "root", children: [{ id: "screen", type: "stack", active: inner ? "work" : now, children: [{ id: "work", children: [{ id: "view", type: "stack", active: inner ? now : "chat", children: [] }] }] }] };
     }
-    return { id: "root", children: [{ id: "center", type: "stack", active: now, children: [{ id: "home" }] }, { id: "home-agent", hidden: true }] };
+    return { id: "root", children: [{ id: "center", type: "stack", active: now, children: [{ id: "home" }, ...own.map((id) => ({ id, type: "block" }))] }, { id: "home-agent", hidden: true }] };
   };
   const context = createContext({ console, setTimeout });
   const env = sandbox ? "COCKPIT_SANDBOX=/tmp/cc-x\nCOCKPIT_TEST_KEYS=1\nHOME=/h\n" : "COCKPIT_TEST_KEYS=1\nHOME=/h\n";
@@ -70,7 +70,7 @@ async function fixture({ layout = "cockpit", shown = "home", sandbox = false, fo
     return mod;
   };
   const entry = [
-    'export { runCommand, runnerCommands, CATALOGUE, paletteAction, describe, sheet } from "./commands.js";',
+    'export { runCommand, runnerCommands, settle, CATALOGUE, paletteAction, describe, sheet } from "./commands.js";',
     'export { keyed, unkey, take, testKeys, holds, MOVE_FIRST } from "./person.js";',
     'export { follow, rowOf, deliver } from "./notify.js";',
     'export { AgentsModel } from "./agentsui.js";',
@@ -151,6 +151,20 @@ test("a toast's target, a button's included, only ever brings its row into view,
     assert.equal(acts.length, 0);
     assert.equal(overlays.at(-1)?.props?.app, "update", "the update's click opens its dialog, where the person installs it");
   }
+});
+
+test("a block of your own in the shown layout's stack is a screen its key reaches and settle keeps; no other name is", async () => {
+  const { mod, calls, shared } = await fixture({ own: ["notes"] });
+  const { cx } = context();
+  assert.equal(mod.runCommand("go:notes", cx, "cockpit"), true);
+  assert.deepEqual(plain(calls[0]), ["layout.select", { stack: "center", child: "notes" }]);
+  mod.settle();
+  assert.equal(shared["cockpit.app"], "notes", "still the one shown");
+  assert.equal(mod.runCommand("go:nowhere", cx, "cockpit"), false);
+  const chat = await fixture({ layout: "cockpit-chat", shown: "work", own: ["notes"] });
+  assert.equal(chat.mod.runCommand("go:notes", cx, "cockpit-chat"), false, "Cockpit Chat's stack has no such block");
+  chat.mod.settle();
+  assert.equal(chat.shared["cockpit.app"], "chat", "the stack's own container is no screen");
 });
 
 test("a link from a window command opens a web page, never a file or an app", async () => {

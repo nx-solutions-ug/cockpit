@@ -218,6 +218,10 @@ Desktop checks: `node --experimental-vm-modules --test app/tests/*.test.mjs`.
 - `screens.js` lists each layout's screens (`screens().list`: child, label, icon, the command its key is bound to);
   `show(child)` switches the layout's stack and gives that view the keyboard (`show:<app>`), `showWork()` brings up
   where you deal with an agent, `showPanes()` the tab's panes.
+  The app strip comes from the config's `spaces` (`apps.js`): cockpit's apps by name, and `{name, child, label, icon,
+  key}` for a block of the person's own in the Cockpit layout's `center` stack, its badge read from
+  `shared("badge.<child>")`. `ownScreen(child)` finds such a block in the shown layout's stack, so `cockpit.go:<child>`
+  reaches it and `settle` keeps it; Cockpit Chat shows its icon only when its own stack has the block.
 - Notifications (`notify.js`): everything goes through `cockpit_core::notify::post` (or `cockpit notify`). With the app
   frontend the hub hands `{title, body, action, row, buttons}` to the sidebar (`subscribe {notify: true}`), which posts
   Herdr's own toast while the window is in front, else the system notification. `row` is where the one click leads:

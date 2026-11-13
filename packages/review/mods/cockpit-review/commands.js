@@ -4,7 +4,7 @@
 import { run, shared, setShared, keys, commands, focused, openOverlay, spaces, notify, terminals } from "herdr";
 import * as hub from "./hub.js";
 import { fleet, goToAgent } from "./fleet.js";
-import { show, showWork, screens, screensOf, layoutName, shownLayout, toggleSidebar, nodeOf, agentInView, CHAT_SUBJECT, CHAT_PIN, pinChat } from "./screens.js";
+import { show, showWork, screens, screensOf, layoutName, shownLayout, toggleSidebar, nodeOf, ownScreen, agentInView, CHAT_SUBJECT, CHAT_PIN, pinChat } from "./screens.js";
 import { shownScreen } from "./front.js";
 import { follow } from "./notify.js";
 import { openUpdate } from "./update.js";
@@ -622,8 +622,8 @@ const OWN = {
 
 const has = (table, name) => Object.prototype.hasOwnProperty.call(table, name);
 
-/** Whether a layout has this screen. */
-const hasScreen = (layout, child) => Boolean(screensOf(layout)?.list.some((s) => s.child === child));
+/** Whether a layout has this screen: one of cockpit's, or while it is shown a block of the person's own in its stack. */
+const hasScreen = (layout, child) => Boolean(screensOf(layout)?.list.some((s) => s.child === child)) || (layoutName() === layout && ownScreen(child));
 
 /** Whether an argument names something the layout has: a screen of its own for `go:` and `via:`, a panel for `panel:`. */
 function argOk(name, arg, layout) {
@@ -666,7 +666,7 @@ export function available(layout, c, { driven = false } = {}) {
 /** Puts `cockpit.app` back on a screen of the shown layout: one carried over from the other layout names none of its. */
 export function settle() {
   const s = screens();
-  const valid = (child) => s.list.some((x) => x.child === child);
+  const valid = (child) => s.list.some((x) => x.child === child) || ownScreen(child);
   if (valid(shared("cockpit.app"))) return;
   const shown = shownScreen();
   setShared("cockpit.app", valid(shown) ? shown : s.first);

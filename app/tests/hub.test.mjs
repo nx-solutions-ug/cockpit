@@ -590,6 +590,17 @@ test("the desktop uses the runner's saved spaces ahead of an older resolved list
   assert.deepEqual(Array.from(await f.hub.pinnedSpaces()), ["inbox", "runbook", "meetings"]);
 });
 
+test("a block of your own comes whole from this machine's config, never from a remote desk's runner", async t => {
+  const notes = { name: "notes", child: "notes", mod: "notes", badge: { run: ["node", "count.mjs"] } };
+  for (const remote of [false, true]) {
+    const f = await fixture(t, remote), r = runtime(t), got = [];
+    f.behavior.configFiles = { "/runner/.config/cockpit/config.json": JSON.stringify({ spaces: ["inbox", notes] }) };
+    f.hub.followPinnedSpaces(r.cx, (names, _cx, entries) => got.push([Array.from(names), JSON.parse(JSON.stringify(entries))]));
+    await Promise.all(r.tasks);
+    assert.deepEqual(got, [[["inbox", "notes"], remote ? [] : ["inbox", notes]]]);
+  }
+});
+
 test("pinned spaces load when the hub reconnects and survive a failed read", async t => {
   const f = await fixture(t), r = runtime(t), lists = [];
   const onState = f.hub.followPinnedSpaces(r.cx, spaces => lists.push(Array.from(spaces)));

@@ -10,7 +10,7 @@ import { followBrowser } from "./web.js";
 import { deliver } from "./notify.js";
 import { rowsOf, countsOf, agentStatus, needing, showBadge, childTerminals } from "./fleet.js";
 import { option } from "./config.js";
-import { show, showWork, showPanes, screens, layoutName } from "./screens.js";
+import { show, showWork, showPanes, screens, layoutName, ownScreen } from "./screens.js";
 import { togglePalette, openRecap, hint, keyFor, keyText, lend } from "./commands.js";
 import { inFront, windowHidden } from "./front.js";
 import { UpdateTag, pending as pendingUpdate } from "./update.js";
@@ -18,18 +18,7 @@ import { SettingsLink } from "./doctor.js";
 import { openUsage, forAccount, rowInFront } from "./usage.js";
 import { tokens, alpha, TEXT, RADIUS, Icon, Kbd, Button, SectionHeader, StageHeading, HoverCard, Hover, Flashes, CornerCount, HubDown, dur, AgentLogo, providersOf } from "./ui.js";
 import { AgentsModel, QuestionCard, QuotaBars, StageMark, Chips, STAGES, stageColor, stageAge, hours, statusColor, UndoRow } from "./agentsui.js";
-
-/** The config's pinned spaces that are apps here, by their space name; their key comes from the shown layout's keys. */
-export const APPS = {
-  inbox: { label: "Inbox", icon: "inbox" },
-  runbook: { label: "Runbook", icon: "book" },
-  "to-do": { child: "todo", label: "To-do", icon: "list-todo" },
-  meetings: { label: "Meetings", icon: "calendar" },
-  monitor: { label: "Monitor", icon: "activity" },
-  routines: { label: "Routines", icon: "clock" },
-  mail: { label: "Mail", icon: "mail" },
-};
-const DEFAULT_SPACES = ["inbox", "terminal", "actions", "to-do", "runbook", "meetings"];
+import { DEFAULT_SPACES, customApps, pinnedApps, shownApps } from "./apps.js";
 
 /** The fields of each app's view that appBadge reads: the hub sends these alone, and only when they move. */
 const BADGE_FIELDS = {
@@ -63,6 +52,9 @@ function appBadge(app, v) {
 
 export { show } from "./screens.js";
 
+/** An app's tooltip: the key the shown layout binds, else the one a block of your own names in the config. */
+const appTip = (label, command, key) => (key && !keyFor(command) ? `${label}  ${key}` : hint(label, command));
+
 /** The screens whose own view runs the agents menu's commands while it is in front. */
 const AGENT_SCREENS = ["needs"];
 
@@ -83,6 +75,7 @@ export function openPalette(cx) {
 export default class Sidebar {
   init(_props, cx) {
     this.spaces = DEFAULT_SPACES;
+    this.custom = {};
     this.counts = {};
     this.place = null;
     this.width = 268;
@@ -105,8 +98,9 @@ export default class Sidebar {
       } catch {}
       cx.notify();
     });
-    const onState = hub.followPinnedSpaces(cx, (spaces, cx) => {
+    const onState = hub.followPinnedSpaces(cx, (spaces, cx, entries) => {
       this.spaces = spaces;
+      this.custom = customApps(entries);
       cx.notify();
     });
     // The hub writes update.json every six hours; a window left open picks a newer cockpit up on its own.
@@ -209,7 +203,7 @@ export default class Sidebar {
     const remote = new Set(rows.filter((r) => r.remote).map((r) => r.address));
     setAgentOrder([...new Set(order)].filter((a) => !remote.has(a)));
 
-    const navItem = (child, label, icon, count, command, tone) => {
+    const navItem = (child, label, icon, count, command, tone, key) => {
       const on = active === child;
       return h_flex()
         .id(`nav-${child}`)
@@ -230,7 +224,7 @@ export default class Sidebar {
           show(child);
           cx.notify();
         })
-        .tooltip(hint(label, command))
+        .tooltip(appTip(label, command, key))
         .child(Icon(icon, { size: 16 }))
         .when(!rail, (e) => e.child(div().flex_1().truncate().child(label)))
         .when(Boolean(count) && !rail, (e) =>
@@ -251,7 +245,8 @@ export default class Sidebar {
         )
         .when(Boolean(count) && rail, (e) => e.child(div().absolute().top(4).right(6).size(7).rounded(4).bg(tone ?? k.ring)));
     };
-    const apps = this.spaces.filter((s) => APPS[s]).map((s) => ({ ...APPS[s], child: APPS[s].child ?? s, command: `cockpit.go:${APPS[s].child ?? s}` }));
+    // Cockpit Chat stacks its own screens: a block of your own shows there only when that layout has it.
+    const apps = shownApps(pinnedApps(this.spaces, this.custom), layoutName(), ownScreen);
     const badge = (child) => this.counts[child] ?? shared(`badge.${child}`) ?? null;
     const tone = (child) => { const t = badge(child)?.tone; return t ? k[t] ?? t : null; };
     const counts = countsOf(model.value);
@@ -309,7 +304,7 @@ export default class Sidebar {
       .when(rail, (e) =>
         e
           .children(lead.map((a) => navItem(a.child, a.label, a.icon, a.count, a.command, a.tone)))
-          .children(apps.map((a) => navItem(a.child, a.label, a.icon, badge(a.child)?.count || null, a.command, tone(a.child)))),
+          .children(apps.map((a) => navItem(a.child, a.label, a.icon, badge(a.child)?.count || null, a.command, tone(a.child), a.key))),
       )
       .when(!rail, (e) =>
         e.child(
@@ -342,10 +337,10 @@ export default class Sidebar {
         items.map((a) => {
           const on = active === a.child;
           // Home (and Needs) stay first; the pinned apps move by drag and drop, the config's order following.
-          const movable = a.child !== "home" && a.child !== "needs";
+          const movable = Boolean(a.name);
           const d = this.appDrag;
-          const dragging = d && d.from === a.child && d.over !== a.child;
-          const over = d && d.over === a.child && d.from !== a.child;
+          const dragging = d && d.from === a.name && d.over !== a.name;
+          const over = d && d.over === a.name && d.from !== a.name;
           return h_flex()
             .id(`nav-${a.child}`)
             .flex_1()
@@ -359,24 +354,24 @@ export default class Sidebar {
             .when(on, (e) => e.bg(k.background).shadow_sm())
             .when(!on, (e) => e.hover((s) => s.bg(k.accent).text_color(k.foreground)))
             .when(Boolean(dragging), (e) => e.opacity(0.4))
-            .when(Boolean(over), (e) => e.child(div().absolute().top(4).bottom(4).w(2).rounded(1).bg(k.ring).when(this.appDropAfter(a.child), (l) => l.right(0)).when(!this.appDropAfter(a.child), (l) => l.left(0))))
+            .when(Boolean(over), (e) => e.child(div().absolute().top(4).bottom(4).w(2).rounded(1).bg(k.ring).when(this.appDropAfter(a.name), (l) => l.right(0)).when(!this.appDropAfter(a.name), (l) => l.left(0))))
             .when(movable, (e) =>
               e
                 .on_mouse_down("left", () => {
-                  this.appDrag = { from: a.child, over: a.child };
+                  this.appDrag = { from: a.name, over: a.name };
                 })
                 .on_mouse_move((_e, cx) => {
-                  if (this.appDrag && this.appDrag.over !== a.child) {
-                    this.appDrag.over = a.child;
+                  if (this.appDrag && this.appDrag.over !== a.name) {
+                    this.appDrag.over = a.name;
                     cx.notify();
                   }
                 })
                 .on_mouse_up("left", (_e, cx) => {
                   const drag = this.appDrag;
                   this.appDrag = null;
-                  if (drag && drag.from !== a.child) {
+                  if (drag && drag.from !== a.name) {
                     cx.stop_propagation();
-                    this.moveApp(drag.from, a.child);
+                    this.moveApp(drag.from, a.name);
                     cx.notify();
                   }
                 }),
@@ -385,17 +380,17 @@ export default class Sidebar {
               show(a.child);
               cx.notify();
             })
-            .tooltip(hint(a.label, a.command))
+            .tooltip(appTip(a.label, a.command, a.key))
             .child(Icon(a.icon, { size: 16 }))
             .when(Boolean(a.count), (e) => e.child(CornerCount(a.count, { tone: a.tone ?? k.primary, top: -3, right: -2 })));
         }),
       );
   }
 
-  /** Whether a drop on `child` lands after it: dragging rightwards. */
-  appDropAfter(child) {
+  /** Whether a drop on the space `name` lands after it: dragging rightwards. */
+  appDropAfter(name) {
     const d = this.appDrag;
-    return Boolean(d) && this.spaces.indexOf(d.from) < this.spaces.indexOf(child);
+    return Boolean(d) && this.spaces.indexOf(d.from) < this.spaces.indexOf(name);
   }
 
   /** Moves a pinned app to where another one is, then saves the order and re-pins herdr's spaces to match. */
