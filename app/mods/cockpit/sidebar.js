@@ -4,7 +4,7 @@
 
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { run, shared, setShared, focused, spaces, agents, machines, hc, panes, terminals, setAgentOrder, notify, openOverlay, window as win, exec } from "herdr";
+import { run, shared, setShared, focused, spaces, agents, machines, hc, panes, terminals, setAgentOrder, notify, openOverlay, window as win, readTextFile, writeTextFile, exec, layout, appHome } from "herdr";
 import * as hub from "./hub.js";
 import { followBrowser } from "./web.js";
 import { deliver } from "./notify.js";
@@ -18,7 +18,7 @@ import { SettingsLink } from "./doctor.js";
 import { openUsage, forAccount, rowInFront } from "./usage.js";
 import { tokens, alpha, TEXT, RADIUS, Icon, Kbd, Button, SectionHeader, StageHeading, HoverCard, Hover, Flashes, CornerCount, HubDown, dur, AgentLogo, providersOf } from "./ui.js";
 import { AgentsModel, QuestionCard, QuotaBars, StageMark, Chips, STAGES, stageColor, stageAge, hours, statusColor, UndoRow } from "./agentsui.js";
-import { DEFAULT_SPACES, customApps, pinnedApps, shownApps } from "./apps.js";
+import { DEFAULT_SPACES, customApps, pinnedApps, shownApps, withOwnBlocks, badgeDue, parseBadge } from "./apps.js";
 
 /** The fields of each app's view that appBadge reads: the hub sends these alone, and only when they move. */
 const BADGE_FIELDS = {
@@ -86,6 +86,13 @@ export default class Sidebar {
     this.machineList = [];
     this.refreshMachines(cx);
     cx.timer.every(15000, cx => windowHidden() || this.refreshMachines(cx));
+    this.blocksTried = { key: "", at: 0 };
+    this.badgeTried = {};
+    cx.timer.every(30000, (cx) => {
+      if (windowHidden()) return;
+      this.ensureOwnBlocks(cx);
+      this.refreshOwnBadges(cx);
+    });
     this.drag = null;
     this.update = null;
     this.agents = new AgentsModel();
@@ -101,6 +108,8 @@ export default class Sidebar {
     const onState = hub.followPinnedSpaces(cx, (spaces, cx, entries) => {
       this.spaces = spaces;
       this.custom = customApps(entries);
+      this.ensureOwnBlocks(cx);
+      this.refreshOwnBadges(cx);
       cx.notify();
     });
     // The hub writes update.json every six hours; a window left open picks a newer cockpit up on its own.
@@ -391,6 +400,45 @@ export default class Sidebar {
   appDropAfter(name) {
     const d = this.appDrag;
     return Boolean(d) && this.spaces.indexOf(d.from) < this.spaces.indexOf(name);
+  }
+
+  /** Adds the blocks of your own that name a mod back to the cockpit layout's center stack when it lacks them, as after
+   *  `cockpit app install` writes the layout file again; the same missing set is tried at most once a minute. The file
+   *  is edited, not the shown tree, so the window's clicks stay clicks. */
+  ensureOwnBlocks(cx) {
+    if (hub.checking() || shared("layout") !== "cockpit" || !withOwnBlocks(layout(), this.custom)) return;
+    const key = Object.values(this.custom).map((a) => a.child).join(",");
+    if (this.blocksTried.key === key && Date.now() - this.blocksTried.at < 60_000) return;
+    this.blocksTried = { key, at: Date.now() };
+    cx.spawn(async () => {
+      try {
+        const path = `${appHome()}/layouts/cockpit.json`;
+        const text = await readTextFile(path);
+        const next = text ? withOwnBlocks(JSON.parse(text), this.custom) : null;
+        if (next) await writeTextFile(path, JSON.stringify(next, null, 2) + "\n", text);
+      } catch {}
+    });
+  }
+
+  /** Counts the badge of each block of your own with a `badge` command, while the window is in front and the badge is
+   *  older than the command's `every`: a block's mod keeps its badge fresh only once its block has been shown. */
+  refreshOwnBadges(cx) {
+    if (hub.checking() || !win().active) return;
+    for (const app of Object.values(this.custom)) {
+      const cmd = app.badge;
+      const key = `badge.${app.child}`;
+      if (!cmd || !badgeDue(shared(key), cmd.every) || !badgeDue(this.badgeTried[app.child], cmd.every)) continue;
+      this.badgeTried[app.child] = { at: Date.now() };
+      cx.spawn(async (cx) => {
+        try {
+          const r = await exec(cmd.run[0], cmd.run.slice(1), { cwd: appHome(), timeout: 120_000 });
+          const badge = r.code === 0 ? parseBadge(r.stdout) : null;
+          // The block's mod may have set a fresher one while the command ran.
+          if (badge && badgeDue(shared(key), cmd.every)) setShared(key, { ...badge, at: Date.now() });
+        } catch {}
+        cx.notify();
+      });
+    }
   }
 
   /** Moves a pinned app to where another one is, then saves the order and re-pins herdr's spaces to match. */
