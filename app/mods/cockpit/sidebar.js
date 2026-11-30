@@ -18,7 +18,7 @@ import { SettingsLink } from "./doctor.js";
 import { openUsage, forAccount, rowInFront } from "./usage.js";
 import { tokens, alpha, TEXT, RADIUS, Icon, Kbd, Button, SectionHeader, StageHeading, HoverCard, Hover, Flashes, CornerCount, HubDown, dur, AgentLogo, providersOf } from "./ui.js";
 import { AgentsModel, QuestionCard, QuotaBars, QuotaRow, QuotaRail, ContextMeter, StageMark, Chips, STAGES, stageColor, stageAge, hours, statusColor, UndoRow } from "./agentsui.js";
-import { DEFAULT_SPACES, spaceNames, customApps, pinnedApps, shownApps, withOwnBlocks, badgeDue, parseBadge } from "./apps.js";
+import { DEFAULT_SPACES, customApps, pinnedApps, shownApps, withOwnBlocks, badgeDue, parseBadge } from "./apps.js";
 import { Details, TAIL_SCRIPT, contextLeft, splitQuota, statusLine, turnOf, modelName } from "./claude.js";
 
 /** The fields of each app's view that appBadge reads: the hub sends these alone, and only when they move. */
@@ -116,14 +116,12 @@ export default class Sidebar {
     cx.spawn(async (cx) => {
       try {
         this.install = await hub.install();
-        const { cache, home } = this.install;
-        const text = (await readTextFile(`${cache}/config.json`)) ?? (await readTextFile(`${home}/.config/cockpit/config.json`));
-        const pinned = text ? JSON.parse(text).spaces : null;
-        if (Array.isArray(pinned)) {
-          this.spaces = spaceNames(pinned);
-          this.custom = customApps(pinned);
-        }
       } catch {}
+      cx.notify();
+    });
+    const onState = hub.followPinnedSpaces(cx, (spaces, cx, entries) => {
+      this.spaces = spaces;
+      this.custom = customApps(entries);
       this.ensureOwnBlocks(cx);
       this.refreshOwnBadges(cx);
       cx.notify();
@@ -147,7 +145,7 @@ export default class Sidebar {
       if (m.view) this.counts[m.view] = appBadge(m.view, m.value);
       if (m.notify) this.toast(m.notify, cx);
       cx.notify();
-    });
+    }, onState);
   }
 
   close() {
@@ -224,12 +222,18 @@ export default class Sidebar {
     const rows = model.rows;
     this.terms = new Map((terminals() ?? []).map((t) => [t.address, t]));
     const waiting = rows.filter((r) => r.stage === "needs_you");
-    const order = [...waiting, ...rows.filter((r) => r.stage !== "needs_you")];
     // Home and Needs answer them on their own cards: there the waiting agents stay in the list below. Without the hub
     // nothing answers in place, so they stay in the list too.
     const band = active === "home" || active === "needs" || model.down ? [] : waiting;
     if (!model.down) showBadge(needing(rows).length, option("dockBadge", true) !== false);
-    setAgentOrder(order.filter(r => !r.remote).map((r) => r.address));
+    // Agent keys follow the agent rows as drawn: the band, then the list with folded groups skipped and sub-agents after
+    // their parent. An agent drawn twice keeps its first place, and one on another machine is skipped.
+    const order = [];
+    const list = rail
+      ? this.railRows(k, rows, order)
+      : [UndoRow("band-undo", model), ...this.bandRows(k, band, order), ...this.agentRows(k, rows, band, cx, order), ...this.spaceRows(k, cx)].filter(Boolean);
+    const remote = new Set(rows.filter((r) => r.remote).map((r) => r.address));
+    setAgentOrder([...new Set(order)].filter((a) => !remote.has(a)));
 
     const navItem = (child, label, icon, count, command, tone, key) => {
       const on = active === child;
@@ -357,8 +361,7 @@ export default class Sidebar {
           .min_h(0)
           .gap(2)
           .overflow_y_scrollbar()
-          .when(rail, (e) => e.children(this.railRows(k, rows)))
-          .when(!rail, (e) => e.children([UndoRow("band-undo", model), ...this.bandRows(k, band), ...this.agentRows(k, rows, band, cx), ...this.spaceRows(k, cx)].filter(Boolean))),
+          .children(list),
       )
       .when(Boolean(this.update), (e) => e.child(UpdateTag("update-tag", this.update, { rail, mono: layoutName() === "cockpit-chat" })))
       .child(div().mt(4).child(SettingsLink("sidebar-settings", { rail })));
@@ -480,10 +483,11 @@ export default class Sidebar {
     hub.act("home", "pin_order", [order]).catch(() => undefined);
   }
 
-  /** The Needs you band: each waiting agent's question, answered in place. */
-  bandRows(k, band) {
+  /** The Needs you band: each waiting agent's question, answered in place; every band agent goes on `order`. */
+  bandRows(k, band, order) {
     if (!band.length) return [];
     const shown = band.slice(0, 3);
+    order.push(...band.map((r) => r.address));
     const now = Date.now();
     return [
       StageHeading("band-head", "Needs you", { color: k.blocked, count: band.length, pulse: true }),
@@ -566,7 +570,7 @@ export default class Sidebar {
       )
       .on_click((_e, cx) => this.agents.go(cx, r))
       .on_mouse_down("right", () => this.agents.menu(r))
-      .child(h_flex().w(14).flex_none().justify_center().child(StageMark(id, r.stage, { status: r.status })))
+      .child(h_flex().w(14).flex_none().justify_center().child(StageMark(id, r.stage, { status: r.status, background: r.background })))
       .child(AgentLogo(r, { size: 14, tooltip: r.agent_name, id: `${id}-logo` }))
       .child(
         v_flex()
@@ -633,7 +637,7 @@ export default class Sidebar {
         .when(Boolean(msg), (e) => e.child(fact("message-square", "Status", msg, k.mutedFg)));
     const card = v_flex()
       .gap(8)
-      .child(h_flex().gap(8).items_center().child(StageMark(`${id}-hc`, r.stage, { status: r.status })).child(AgentLogo(r, { size: 14 })).child(div().flex_1().font_semibold().child(r.title || r.address)).child(div().text_size(TEXT.xs).text_color(stageColor(r.stage)).child(stageAge(r, now))))
+      .child(h_flex().gap(8).items_center().child(StageMark(`${id}-hc`, r.stage, { status: r.status, background: r.background })).child(AgentLogo(r, { size: 14 })).child(div().flex_1().font_semibold().child(r.title || r.address)).child(div().text_size(TEXT.xs).text_color(stageColor(r.stage)).child(stageAge(r, now))))
       .child(div().text_size(TEXT.sm).text_color(recap ? k.foreground : k.mutedFg).child(recap || (r.recap?.running ? "Recapping…" : r.said || "No recap yet: right-click › Recap.")))
       .child(h_flex().flex_wrap().gap(4).children(Chips(r, { id: `${id}-hc` })))
       .child(claudeFacts("hc-facts"))
@@ -648,10 +652,11 @@ export default class Sidebar {
       .child(div().min_w(0).overflow_hidden().ml(30 + indent).mr(8).mb(4).px(8).py(6).rounded(RADIUS.md).bg(alpha(k.muted, 0.6)).child(claudeFacts("facts")));
   }
 
-  /** Sub-agents an agent started (`hc run`), under it with tree lines; a click peeks. */
-  subRows(k, r) {
+  /** Sub-agents an agent started (`hc run`), under it with tree lines, their addresses pushed on `order`; a click peeks. */
+  subRows(k, r, order) {
     if (r.remote) return [];
     const kids = childTerminals(r.address);
+    order.push(...kids.map((t) => t.address));
     return kids.map((t, i) =>
       h_flex()
         .id(`sub-${t.address}`)
@@ -670,8 +675,9 @@ export default class Sidebar {
     );
   }
 
-  /** The agents not in the band, by ticket (else their space), by space, or by stage; pinned ones first. */
-  agentRows(k, rows, band, cx) {
+  /** The agents not in the band, by ticket (else their space), by space, or by stage; pinned ones first. The drawn rows'
+   * addresses go on `order`. */
+  agentRows(k, rows, band, cx, order) {
     const now = Date.now();
     const rest = rows.filter((r) => !band.includes(r));
     const mode = shared("cockpit.agents.group") ?? "ticket";
@@ -745,8 +751,9 @@ export default class Sidebar {
       );
       if (folded) continue;
       for (const r of g.members) {
+        order.push(r.address);
         out.push(this.agentRow(k, r, now, cx));
-        out.push(...this.subRows(k, r));
+        out.push(...this.subRows(k, r, order));
       }
     }
     out.push(div().h(8));
@@ -950,7 +957,7 @@ export default class Sidebar {
           run("pane.focus", { pane: p.pane });
           showPanes();
         })
-        .child(h_flex().w(12).flex_none().justify_center().child(stage ? StageMark(`term-${p.terminal}`, stage, { size: 6, status: r?.status }) : Icon("terminal", { size: 11, color: k.dim })))
+        .child(h_flex().w(12).flex_none().justify_center().child(stage ? StageMark(`term-${p.terminal}`, stage, { size: 6, status: r?.status, background: r?.background }) : Icon("terminal", { size: 11, color: k.dim })))
         .when(Boolean(r) || p.program?.agent, (e) => e.child(AgentLogo(r ? { ...r, program: p.program } : { program: p.program }, { size: 12, color: k.mutedFg })))
         .child(div().min_w(0).truncate().text_size(TEXT.sm).text_color(stage === "needs_you" ? k.blocked : k.mutedFg).child(named ? title : name))
         .when(named, (e) => e.child(div().flex_none().text_size(TEXT.xs).text_color(k.dim).child(name)));
@@ -978,9 +985,11 @@ export default class Sidebar {
     return Object.fromEntries(Object.entries(kept).map(([id, c]) => [id, c.startsWith("#") ? c : MARK[c] ?? c]));
   }
 
-  /** The rail: a dot per waiting agent, then the spaces as avatars with their status. */
-  railRows(k, rows) {
+  /** The rail: a dot per waiting agent, then the spaces as avatars with their status. `order` gets the waiting agents,
+   * then every other one in hub order, so the agent keys still reach them all. */
+  railRows(k, rows, order) {
     const waiting = rows.filter((r) => r.stage === "needs_you");
+    order.push(...waiting.map((r) => r.address), ...rows.filter((r) => r.stage !== "needs_you").map((r) => r.address));
     const colors = this.spaceColors(spaces());
     return [
       ...waiting.map((r) =>

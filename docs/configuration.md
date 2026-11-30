@@ -32,7 +32,8 @@ config's order. A click shows `child`, a block of the `center` stack of `~/.conf
 the way cockpit's own apps are shown; the icon stays highlighted while it is. `label` is the tooltip (the `name` when
 omitted), `icon` one of the mod's icons in `app/mods/cockpit/icons/` without `.svg` (`app-window` when omitted), and
 `key` the shortcut the tooltip names while the layout binds none. Cockpit Chat shows the icon only when its own
-`screen` stack has the block, which you add yourself.
+`screen` stack has the block, which you add yourself. A remote desk shows none of them: their commands only ever come
+from the config of the machine that runs them.
 
 ```json
 "spaces": ["inbox", "terminal", { "name": "notes", "child": "notes", "label": "Notes", "icon": "file-text", "key": "⌘⌥8",

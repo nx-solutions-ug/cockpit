@@ -144,6 +144,45 @@ export async function install() {
   return installed.value;
 }
 
+/** The saved space entries on the hub's machine, with the resolved copy for settings that need parsing or migration, and
+ *  that machine's name on a remote desk: `{saved, machine}`, or null when none can be read. */
+async function savedSpaces() {
+  const { cache, home, machine } = await install();
+  const on = machine ? { on: machine } : undefined;
+  for (const path of [`${home}/.config/cockpit/config.json`, `${cache}/config.json`]) {
+    try {
+      const saved = JSON.parse(await readTextFile(path, on))?.spaces;
+      if (Array.isArray(saved)) return { saved, machine };
+    } catch {}
+  }
+  return null;
+}
+
+const namesOf = (saved) => saved.map((s) => (typeof s === "string" ? s : s?.name)).filter((s) => typeof s === "string" && s);
+
+export async function pinnedSpaces() {
+  const found = await savedSpaces();
+  return found && namesOf(found.saved);
+}
+
+/** Reads the space selection at startup and on connection, keeping the last good selection during a failed read.
+ *  `onSpaces(names, cx, entries)` gets the entries whole only from this machine's config, none on a remote desk: a block
+ *  of your own may name a command, which this desk runs. */
+export function followPinnedSpaces(cx, onSpaces) {
+  let request = 0;
+  const refresh = (cx) => {
+    const attempt = ++request;
+    cx.spawn(async (cx) => {
+      const found = await savedSpaces().catch(() => null);
+      if (found !== null && attempt === request) onSpaces(namesOf(found.saved), cx, found.machine ? [] : found.saved);
+    });
+  };
+  refresh(cx);
+  return (state, cx) => {
+    if (state === "live") refresh(cx);
+  };
+}
+
 /** hub.json as written; a read the window never answers (a copy made in the middle of a layout switch) gives up. */
 async function readInfo(cx) {
   const { cache, machine } = await install();
