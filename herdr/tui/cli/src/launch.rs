@@ -62,10 +62,12 @@ fn argv(kind: &str, asked: &Asked, a: &Agent) -> Result<Vec<String>, String> {
         "run" => {
             let how = Headless {
                 model,
+                effort: None,
                 fork: asked.session.as_deref().filter(|s| !s.is_empty()),
                 edits: asked.edits,
                 dirs: asked.dirs.clone(),
                 system: asked.system.as_deref(),
+                aside: false,
             };
             a.headless(prompt.unwrap_or_default(), &how).ok_or_else(|| {
                 if how.fork.is_some() { format!("{} cannot run headless on a fork of a session", a.name) } else { format!("{} has no headless mode", a.name) }

@@ -7,12 +7,12 @@ unchanged plus a few commits on `main`:
 | --- | --- | --- |
 | Herdr app: pin a block of your own in the sidebar's app strip | feature, meant for upstream | `spaces` entries `{name, child, label, icon, key}` show as icons in the Herdr app's sidebar and open that block of the `center` stack. Kept on the branch `sidebar-custom-apps` (upstream's `main` plus the feature commits only), the head of a pull request to upstream once it is agreed. |
 | Herdr app: a block of your own fills itself back in and counts its badge unshown | feature, meant for upstream | A `spaces` entry's `mod` makes the sidebar add its block back to the `center` stack after `cockpit app install`; its `badge` command counts the badge while the block has not started. On `sidebar-custom-apps` too, after the commit above. |
-| Herdr app: the sidebar shows each Claude session's context, status line and details | feature, fork or upstream undecided | Each agent row carries its status line and the context left (amber under 25%, red under 10%); its hover card and chevron show model, cost, turn and last activity; the 5h and 7d limits sit side by side. Not on `sidebar-custom-apps`. |
-| Inbox: the Mailbox another frontend publishes comes first | feature, fork or upstream undecided | The hub keeps a `mailbox` document a frontend puts (the Hyper Linux mod's Mailbox: blocked workers, bad releases, failed routines, replies owed, drafts, CI and review waits); `cockpit inbox` and the app's inbox show it as their first section, "Needs you", in the published order, and `mailbox_go` opens each row's link, file, terminal, release or routine. Not on `sidebar-custom-apps`. |
+| Herdr app: the sidebar shows each Claude session's context, status line and details | feature, fork or upstream undecided | Each agent row carries its status line and the context left (amber under 25%, red under 10%); its hover card and chevron show model, cost, turn and last activity; Claude's 5h and 7d limits sit side by side, every other provider's in upstream's bars under them. Not on `sidebar-custom-apps`. |
+| push feat/inbox-mailbox-parity (pull request #1) | feature, fork or upstream undecided | The hub keeps a `mailbox` document a frontend puts (the Hyper Linux mod's Mailbox: blocked workers, bad releases, failed routines, replies owed, drafts, CI and review waits); `cockpit inbox` and the app's inbox show it as their first section, "Needs you", in the published order, and `mailbox_go`, which only a person may run, opens each row's link, file, terminal, release or routine. Not on `sidebar-custom-apps`. |
 | Fork: updates from nx-solutions-ug/cockpit | fork only, never for upstream | `FORK.md`, and the places that name the repo updates come from: `install.sh`, `herdr/fetch-apps.sh`, `herdr/tui/update/src/lib.rs`, `herdr/tui/hub/src/feed/upgrade.rs`, `plugin/hooks/upkeep.ts`, `app/mods/cockpit/update.js`. |
 
-Keep the fork-only commit last, so a rebase onto upstream replays the feature commits first and any conflict on the
-repo name stays in one small commit.
+`main` takes upstream by merge. After one, check that the files of the fork-only commit still name this repo, and that
+upstream added no other place updates come from: `git grep quaresc/cockpit`.
 
 ## Remotes
 
@@ -25,14 +25,17 @@ git remote add upstream https://github.com/quaresc/cockpit.git
 
 ```sh
 git fetch upstream
-git switch main && git rebase upstream/main        # or: git merge upstream/main
+# main, in a worktree of its own: a machine's Herdr app may be linked to the checkout
+git worktree add -b merge/upstream-<version> <folder> origin/main
+cd <folder> && git merge --no-ff upstream/main
+# the upstream pull request's branch, rebased: it holds the feature commits alone
 git switch sidebar-custom-apps && git rebase upstream/main
-git push --force-with-lease origin main sidebar-custom-apps
+git push --force-with-lease origin sidebar-custom-apps
 ```
 
-A rebase keeps `main` as upstream plus our commits on top, and rewrites `main` (hence the force push); a merge leaves
-`main`'s history as it is and adds a merge commit. Either works: pick one and stay with it. Upstream's release commits (`0.40.4 (#49)` and so on) bump every
-version, so after taking one the fork is on upstream's version number.
+A merge leaves `main`'s history as it is and adds a merge commit, so `main` is never force-pushed. Once the checks
+pass, the merge branch goes to `main`. Upstream's release commits (`0.40.4 (#49)` and so on) bump every version, so
+after taking one the fork is on upstream's version number.
 
 ## How an installation updates from the fork
 

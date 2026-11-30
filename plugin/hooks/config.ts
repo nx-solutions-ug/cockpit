@@ -111,7 +111,7 @@ export type Calendar = {
 }
 
 // The mail connector, mapped like the others; Gmail's mapping is the default for a server named after it.
-export type MailCapability = 'listInbox' | 'get' | 'archive' | 'markRead'
+export type MailCapability = 'listInbox' | 'listUnread' | 'peek' | 'get' | 'archive' | 'markRead'
 export type MailFields = Partial<
   Record<'messages' | 'id' | 'threadId' | 'from' | 'fromName' | 'subject' | 'snippet' | 'url' | 'date' | 'unread' | 'labels' | 'body' | 'html' | 'thread', string>
 >
@@ -148,14 +148,19 @@ export type Config = {
   // The links and documents under Claude Code's prompt: on by default, off in the Herdr app, whose status bar shows them
   // for every agent.
   footer?: { links?: boolean }
+  // Where a Cmd-click on a terminal's web link opens (the app reads it), and whether a session's ticket and PR also come
+  // from its branch; off, only what the conversation cites or creates counts.
+  links: { open?: 'browser' | 'side'; fromBranch: boolean }
   // Connectors that show panes refresh from.
   metabase: { server: string }
   datadog: { server: string }
   // The monitor space: the environment it watches, the Datadog queries of a service ({service}, {env}), when a release
   // counts as moved (p95 up by both the ratio and the milliseconds), and whose releases notify (mine, all or none).
   // serviceReplace renames a platform's service to Datadog's, as literal substrings applied longest key first ({ "-": "_" }).
+  // releaseDays is how many days back a release still shows and an app is still watched after its last deploy (1 by default).
   monitor: {
     env: string
+    releaseDays: number
     serviceReplace: Record<string, string>
     queries: { errors: string; hits: string; p95: string }
     moved: { errorPoints: number; p95Ratio: number; p95Ms: number; minHits: number }
@@ -165,6 +170,10 @@ export type Config = {
   notifications: boolean
   // Where an agent runs its E2E tests of a front change: terminal-browser beside it, or Claude in Chrome.
   e2eBrowser: 'terminal-browser' | 'chrome'
+  // The browser beside an agent: terminal-browser in a pane, or cockpit's Chromium window docked in the Herdr app (macOS).
+  sideBrowser: 'terminal-browser' | 'chromium'
+  // Whether a new claude.ai artifact waits for show to be tried, or for the person to ask for one; off lets every publish through.
+  artifactGuard: boolean
   // A browser beside an agent whose space stayed out of view this long closes, to stop it drawing; 0 keeps it.
   browserIdleMinutes: number
   herdrPluginRoot: string
@@ -295,14 +304,17 @@ const GOOGLE_CALENDAR: Calendar = {
   responses: {},
 }
 
-// Claude's Gmail connector: inbox threads but promotions and social, read and unread as a mail client lists them, one
-// message each, read whole with their HTML; archive and read drop labels.
+// Claude's Gmail connector: inbox threads but promotions and social, one message each, read whole with their HTML;
+// archive and read drop labels. The summary view carries no labels nor dates, so a thread is unread when the unread
+// search lists it, and the newest threads get their dates from a metadata peek.
 const GMAIL: Mail = {
   enabled: true,
   name: 'Gmail',
   server: 'claude.ai Gmail',
   tools: {
     listInbox: { tool: 'search_threads', args: { query: 'in:inbox -category:promotions -category:social', pageSize: 50, view: 'THREAD_VIEW_SUMMARY' } },
+    listUnread: { tool: 'search_threads', args: { query: 'in:inbox is:unread -category:promotions -category:social', pageSize: 50, view: 'THREAD_VIEW_SUMMARY' } },
+    peek: { tool: 'get_thread', args: { threadId: '{thread}', messageFormat: 'METADATA_ONLY' } },
     get: { tool: 'get_thread', args: { threadId: '{thread}', messageFormat: 'FULL_CONTENT' } },
     archive: { tool: 'unlabel_thread', args: { threadId: '{thread}', labelIds: ['INBOX'] } },
     markRead: { tool: 'unlabel_thread', args: { threadId: '{thread}', labelIds: ['UNREAD'] } },
@@ -329,8 +341,10 @@ const DEFAULTS: Config = {
   mail: { enabled: false, name: 'Mail', server: '', tools: {}, fields: {}, urlTemplate: '' },
   metabase: { server: 'metabase' },
   datadog: { server: 'claude.ai Datadog' },
+  links: { fromBranch: false },
   monitor: {
     env: 'production',
+    releaseDays: 1,
     serviceReplace: {},
     queries: {
       errors: 'sum:trace.http.server.request.errors{service:{service},env:{env}}.as_count()',
@@ -343,6 +357,8 @@ const DEFAULTS: Config = {
   brief: { enabled: true, at: '08:30', weekends: false },
   notifications: true,
   e2eBrowser: 'terminal-browser',
+  sideBrowser: 'terminal-browser',
+  artifactGuard: true,
   browserIdleMinutes: 60,
   herdrPluginRoot: '',
   spaces: ['inbox', 'terminal', 'actions', 'to-do', 'runbook', 'meetings'],
@@ -358,13 +374,26 @@ export function forgetConfig() {
   cached = undefined
 }
 
-export async function home($: $) {
-  return (await $.env.get('HOME')) ?? ''
+// The home folder: HOME, else USERPROFILE. Throws without one, so nothing writes below `/`.
+export async function home($: Pick<$, 'env'>) {
+  const found = (await $.env.get('HOME')) || (await $.env.get('USERPROFILE'))
+  if (!found) throw new Error('no home folder: HOME and USERPROFILE are not set')
+  return found
 }
 
 export async function cacheDir($: $) {
   return `${await home($)}/.cache/cockpit`
 }
+
+// The Claude Code config folder this session runs on: CLAUDE_CONFIG_DIR, else ~/.claude, with no trailing slash.
+export async function claudeDir($: Pick<$, 'env'>) {
+  const set = ((await $.env.get('CLAUDE_CONFIG_DIR')) ?? '').trim()
+  const dir = set || `${await home($)}/.claude`
+  return dir.length > 1 ? dir.replace(/\/+$/, '') : dir
+}
+
+// Where a config folder's status line goes under the cache's limits/: the folder's path, every other character a dash.
+export const limitsFile = (dir: string) => `limits/${dir.replace(/[^A-Za-z0-9]/g, '-')}.json`
 
 // The cockpit command: the herdr plugin's cockpit.sh through its link, else the binary `cockpit app install` noted in
 // the Herdr app's home, else the copy of the herdr folder the Claude plugin's marketplace holds.
@@ -419,6 +448,7 @@ export async function loadConfig($: $): Promise<Config> {
     mail: { ...DEFAULTS.mail, ...raw.mail },
     metabase: { ...DEFAULTS.metabase, ...raw.metabase },
     datadog: { ...DEFAULTS.datadog, ...raw.datadog },
+    links: { ...DEFAULTS.links, ...raw.links },
     monitor: {
       ...DEFAULTS.monitor,
       ...raw.monitor,
@@ -476,9 +506,16 @@ export function fill(template: string, values: Record<string, string>) {
 }
 
 
-// A file other sessions or the herdr apps read, written beside it then moved in place, so none reads half of it.
-export async function writeAtomic($: $, path: string, body: string) {
+/** What writing a file whole takes of the engine: `$` itself, or a test's stand-in. */
+export type Writer = { fs: Pick<$['fs'], 'write'>; process: Pick<$['process'], 'run'> }
+
+// A file other sessions or the herdr apps read, written beside it then moved in place, so none reads half of it; when
+// the move fails, the old file stays and the temporary one goes.
+export async function writeAtomic($: Writer, path: string, body: string) {
   const tmp = `${path}.${Math.random().toString(36).slice(2)}.tmp`
   await $.fs.write(tmp, body)
-  if ((await $.process.run(['mv', tmp, path])).exitCode !== 0) throw new Error(`could not write ${path}`)
+  const moved = await $.process.run(['mv', '-f', tmp, path]).catch(() => undefined)
+  if (moved?.exitCode === 0) return
+  await $.process.run(['rm', '-f', tmp]).catch(() => undefined)
+  throw new Error(`could not write ${path}`)
 }

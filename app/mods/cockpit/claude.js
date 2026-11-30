@@ -37,9 +37,21 @@ export function modelName(id) {
   return `${family} ${m[2]}${m[3] ? `.${m[3]}` : ""}${m[4] ? ` ${m[4]}` : ""}`;
 }
 
-/** The two windows the sidebar shows side by side, 5h then 7d; a window Claude Code doesn't report is `missing`. */
+/** Claude's windows apart from every other provider's, and the rows of the agents that are not Claude: the tiles draw
+ *  the first alone, the bars by provider the rest. */
+export function splitQuota(quota, rows) {
+  const agentOf = (r) => r?.agent || (typeof r?.program === "string" ? r.program : r?.program?.key);
+  return {
+    claude: (quota ?? []).filter((q) => q?.agent === "claude"),
+    others: (quota ?? []).filter((q) => q?.agent !== "claude"),
+    rows: (rows ?? []).filter((r) => agentOf(r) !== "claude"),
+  };
+}
+
+/** The two windows the sidebar shows side by side, 5h then 7d, Claude's alone; one Claude Code doesn't report is
+ *  `missing`, and so is one of no named provider. */
 export function quotaSlots(quota) {
-  const by = new Map((quota ?? []).map((q) => [q.name, q]));
+  const by = new Map((quota ?? []).filter((q) => q?.agent === "claude").map((q) => [q.name, q]));
   return ["5h", "7d"].map((name) => by.get(name) ?? { name, missing: true });
 }
 

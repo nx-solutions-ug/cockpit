@@ -5,8 +5,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use cockpit_core::files;
 use cockpit_core::theme::{DIM, GREEN, ORANGE, RED};
+use cockpit_core::{files, header};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
 use serde_json::{Map, Value, json};
@@ -56,7 +56,7 @@ fn results() -> Value {
 
 /// Each ticket's cost history, oldest first, from the hub's history store.
 fn series(ids: &[String]) -> HashMap<String, Vec<f64>> {
-    let kept = std::fs::read_to_string(files::cache().join("history").join("ticket_cost.jsonl")).unwrap_or_default();
+    let kept = std::fs::read_to_string(files::cache().join("history").join("ticket_estimate.jsonl")).unwrap_or_default();
     let wanted: HashSet<&str> = ids.iter().map(String::as_str).collect();
     let mut out: HashMap<String, Vec<f64>> = HashMap::new();
     for point in kept.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()) {
@@ -71,11 +71,11 @@ pub fn model_of(inputs: &Inputs, config: &Config, by_status: bool, local: &mut L
     let data = model::usable(inputs).cloned().unwrap_or(Value::Null);
     let ids: Vec<String> = list(&data, "tickets").iter().map(|t| s(t, "id").to_string()).collect();
     let series = series(&ids);
-    let ctx = Ctx { config, by_status, compact: false, series: &series };
+    let ctx = Ctx { config, by_status, review: Default::default(), compact: false, series: &series };
     let (head, top) = model::model(inputs, &ctx, local);
     let state = match (&inputs.data, model::usable(inputs)) {
         (None, _) => "empty",
-        (Some(_), None) => "stale",
+        (Some(_), None) => "other_version",
         _ => "ok",
     };
     let message = if state == "ok" { String::new() } else { head.first().map(plain).unwrap_or_default() };
@@ -96,14 +96,16 @@ pub fn model_of(inputs: &Inputs, config: &Config, by_status: bool, local: &mut L
         "alerts": alerts,
         "worktrees": worktrees.len(),
         "mailbox": crate::mailbox::open_count(inputs.mailbox.as_ref()),
-        "cleanup": worktrees.iter().filter(|w| w["merged"] == true && w["changes"] == 0).count(),
+        "cleanup": worktrees.iter().filter(|w| w["merged"] == true && w["blockers"].as_array().is_some_and(Vec::is_empty)).count(),
     });
+    // When it was fetched goes out by the minute the app shows it in, not the millisecond: each refresh would move the
+    // whole view otherwise.
     json!({
-        "at": data["at"],
         "updated": if data["at"].is_null() { String::new() } else { facts::clock(&data["at"]) },
         "state": state,
         "message": message,
         "errors": errors,
+        "sources": header::json(&header::sources(&[&data, &inputs.ci]), header::now()),
         "group": if by_status { "status" } else { "feature" },
         "counts": counts,
         "sections": sections,
@@ -163,7 +165,9 @@ fn worktrees(data: &Value, inputs: &Inputs) -> Vec<Value> {
         .map(|w| {
             let key = (s(w, "repo"), s(w, "branch"));
             let pr = list(data, "mine").iter().find(|pr| (s(pr, "repo"), s(pr, "branch")) == key).map(|pr| pr["url"].clone());
-            json!({"path": w["path"], "repo": w["repo"], "branch": w["branch"], "changes": w["changes"], "merged": merged.contains(&key) && pr.is_none(), "pr": pr})
+            let is_merged = (merged.contains(&key) || w["merged"] == true) && pr.is_none();
+            json!({"path": w["path"], "repo": w["repo"], "branch": w["branch"], "changes": w["changes"], "merged": is_merged, "pr": pr,
+                   "blockers": w["blockers"]})
         })
         .collect()
 }
@@ -349,6 +353,20 @@ mod tests {
         assert_eq!((without["sections"][0]["key"].as_str(), &without["counts"]["mailbox"]), (Some("alerts"), &Value::Null));
         let empty = model_of(&Inputs { mailbox: Some(fixture("mailbox.json")), ..Inputs::default() }, &Config::from(json!({})), false, &mut local, json!({}));
         assert_eq!((empty["state"].as_str(), empty["sections"][0]["key"].as_str()), (Some("empty"), Some("mailbox")));
+    }
+
+    #[test]
+    fn a_refresh_within_the_minute_leaves_the_view_as_it_was() {
+        facts::freeze("2026-10-28T10:00:00Z");
+        let mut local = Local::fixed(HashMap::new(), Vec::new());
+        let mut view_at = |ms: u64| {
+            let mut data = fixture("inbox.json");
+            data["at"] = json!(ms);
+            let inputs = Inputs { data: Some(data), ci: fixture("ci.json"), ..Inputs::default() };
+            model_of(&inputs, &Config::from(json!({})), false, &mut local, json!({}))
+        };
+        let minute = 1_761_645_540_000;
+        assert_eq!(view_at(minute + 10_000), view_at(minute + 40_000), "the app shows when it was updated by the minute");
     }
 
     /// Every act label in the model, however deep its row.

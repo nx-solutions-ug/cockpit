@@ -2,15 +2,16 @@
 // `{name, child, label, icon, key, mod, props, badge}`, where `child` is the id of a block in the cockpit layout's `center`
 // stack.
 
-/** cockpit's own apps, by space name: label, icon, the key bound to them, and the center block when it is not the name. */
+/** cockpit's own apps, by space name: label, icon, and the screen when it is not the name; their key comes from the
+ *  shown layout's keys. */
 export const APPS = {
-  inbox: { label: "Inbox", icon: "inbox", key: "⌘⌥1" },
-  runbook: { label: "Runbook", icon: "book", key: "⌘⌥2" },
-  "to-do": { child: "todo", label: "To-do", icon: "list-todo", key: "⌘⌥3" },
-  meetings: { label: "Meetings", icon: "calendar", key: "⌘⌥4" },
-  monitor: { label: "Monitor", icon: "activity", key: "⌘⌥5" },
-  routines: { label: "Routines", icon: "clock", key: "⌘⌥6" },
-  mail: { label: "Mail", icon: "mail", key: "⌘⌥7" },
+  inbox: { label: "Inbox", icon: "inbox" },
+  runbook: { label: "Runbook", icon: "book" },
+  "to-do": { child: "todo", label: "To-do", icon: "list-todo" },
+  meetings: { label: "Meetings", icon: "calendar" },
+  monitor: { label: "Monitor", icon: "activity" },
+  routines: { label: "Routines", icon: "clock" },
+  mail: { label: "Mail", icon: "mail" },
 };
 
 export const DEFAULT_SPACES = ["inbox", "terminal", "actions", "to-do", "runbook", "meetings"];
@@ -102,10 +103,18 @@ export function parseBadge(stdout) {
   }
 }
 
-/** The apps to show, in the given order of names: each `{name, child, label, icon, key?}`; other spaces are left out. */
+/** The apps to show, in the given order of names: each `{name, child, label, icon, command, key?}`, `command` being what
+ *  its key is bound to and `key` the one the config names for a block of your own; other spaces are left out. */
 export function pinnedApps(names, custom = {}) {
   return names.flatMap((name) => {
     const app = APPS[name] ?? custom[name];
-    return app ? [{ name, ...app, child: app.child ?? name }] : [];
+    if (!app) return [];
+    const child = app.child ?? name;
+    return [{ name, ...app, child, command: `cockpit.go:${child}` }];
   });
+}
+
+/** The pinned apps a layout shows: all of them in `cockpit`, elsewhere a block of your own only when `has(child)`. */
+export function shownApps(apps, layout, has) {
+  return layout === "cockpit" ? apps : apps.filter((a) => APPS[a.name] || has(a.child));
 }

@@ -1,22 +1,28 @@
 // The show view: what an agent session shows beside itself through the MCP `show` tool, block by block, drawn natively
 // (markdown, figure tiles, sortable tables, charts with hover (line, area, bars, donuts), flow and Mermaid diagrams, sequence charts, pictures, before/after
 // compares, diffs with line comments, live logs, CI runs, questions, the session's living blueprint). As a pane (`props.name`) it shows that view; in
-// the right panel it follows the focused agent's views, one tab each. Answers go back through the hub.
+// the right panel it lists the views of the session in view (`followed`), one tab each. Answers go back through the hub.
 
 import { div, image, PathBuilder } from "gpui-kit";
 import { h_flex, v_flex, v_virtual_list, Scrollbar, InputState, Input, TextView } from "gpui-base";
-import { exec, appHome, focused, panes, run, layout, shared, setShared, props, settings, window as win } from "herdr";
+import { exec, appHome, focused, run, readTextFile, layout, shared, setShared, props, settings, window as win } from "herdr";
 import * as hub from "./hub.js";
-import { tokens, alpha, TEXT, RADIUS, Icon, Badge, Button, Kbd, Empty, Toaster, Progress, Spinner, openMenu, dur } from "./ui.js";
+import { take } from "./person.js";
+import { layoutName, frontAgent, CHAT_SUBJECT, PENDING_VIEW } from "./screens.js";
+import { tokens, alpha, TEXT, RADIUS, Icon, Badge, Button, Kbd, ChoiceKey, Empty, Toaster, Progress, Spinner, openMenu, dur, followDrag } from "./ui.js";
 import { Chart, Figures, zoomed, compact } from "./plot.js";
 import { parseFlowchart, flowGraph, laidOut, Graph, graphSize, Sequence, sequenceSize, fit } from "./diagram.js";
 import { DiffView } from "./diff.js";
+import { windowHidden } from "./front.js";
+import { CodeBlocks, segments } from "./codeblock.js";
 
 const ICON = {
   markdown: "file-text", stats: "chart-column", table: "table", chart: "chart-column", flow: "workflow", mermaid: "workflow", blueprint: "map", sequence: "list-ordered",
   image: "image", compare: "square-split", diff: "git-compare", log: "scroll-text", ci: "activity", choice: "circle-help", confirm: "shield-check",
 };
 const ROW = 32;
+/** The narrowest a dragged table column gets, in pixels. */
+const MIN_COL = 48;
 const hhmm = (ms) => {
   if (!ms) return "";
   const d = new Date(ms);
@@ -38,6 +44,26 @@ function dots(k, height) {
   return window.paint_path(grid.build(), alpha(k.foreground, 0.1)).absolute().inset_0();
 }
 
+/**
+ * The terminal whose views the right panel lists: the chat's subject in the reading layout, else the agent in view, else
+ * the focused pane's (a shell's own views); null when nothing is in view.
+ */
+export function followed() {
+  const subject = layoutName() === "cockpit-chat" ? shared(CHAT_SUBJECT) : null;
+  if (subject) return String(subject).replace(/^app:/, "");
+  const f = focused();
+  return frontAgent(f) ?? f?.shown ?? f?.terminal ?? null;
+}
+
+/** The view asked for while the panel still followed another terminal, taken once it follows `terminal`. */
+function pendingFor(terminal) {
+  const p = shared(PENDING_VIEW);
+  if (!p || p.terminal !== terminal || Date.now() - (p.at ?? 0) > PENDING_MS) return null;
+  setShared(PENDING_VIEW, null);
+  return p.name ?? null;
+}
+const PENDING_MS = 10_000;
+
 /** Whether the layout shows the block holding `app` (a pane copy, outside the layout, always is). */
 function shownInLayout(app) {
   const walk = (node, ok) => {
@@ -55,15 +81,20 @@ function shownInLayout(app) {
 
 export default class Show {
   init(p, cx) {
+    this.codes = new CodeBlocks();
     const pr = props() ?? p ?? {};
     this.name = pr.name ?? null;
     this.panel = !this.name;
     this.data = null;
     this.status = "connecting";
     this.pick = this.remembered();
-    this.terminal = null;
+    // The panel asks for the session in view from the start, so another session's views never show first.
+    this.terminal = this.panel ? followed() : null;
     this.first = 0;
     this.focus = null;
+    // The block in focus was put there from outside the window (`show:go`, a hub focus): its keys answer nothing until the
+    // person moves to it or clicks it.
+    this.pointed = false;
     this.ui = new Map();
     this.live = new Map();
     this.diffs = new Map();
@@ -89,21 +120,12 @@ export default class Show {
       if (n !== null && text) this.answer(cx, n, "choice", text, text);
     });
     this.subscribe(cx);
-    cx.timer.every(1000, (cx) => this.tick(cx));
-    if (this.name) {
-      // A pane split from the agent's is focused for a moment: that is how this copy learns which pane it is.
-      const learn = () => {
-        const f = focused();
-        const mine = f?.pane && panes().find((x) => x.pane === f.pane && x.mod === "cockpit");
-        if (mine && !this.pane) this.pane = f.pane;
-      };
-      learn();
-      cx.timer.after(150, () => learn());
-    }
   }
 
   close() {
+    this.subscription = (this.subscription ?? 0) + 1;
     this.sub?.stop();
+    this.codes?.clear();
   }
 
   /** The panel's picked view survives a reload of the mod. */
@@ -120,16 +142,19 @@ export default class Show {
       if (this.panel) localStorage.setItem("show.pick", this.pick ?? "");
     } catch {}
     this.sub?.stop();
-    const args = this.name ? { name: this.name } : { terminal: this.terminal, pick: this.pick };
+    const args = this.name ? { name: this.name } : { terminal: this.terminal ?? "", pick: this.pick };
+    const subscription = this.subscription = (this.subscription ?? 0) + 1;
     this.sub = hub.subscribe(
       cx,
       { views: [{ name: "show", args }], focus: this.panel ? "show" : null },
       (m, cx) => {
+        if (this.subscription !== subscription) return;
         if (m.view === "show") this.take(m.value, cx);
         if (m.focus === "show") this.goTo(m.target?.key ?? m.target, cx);
         cx.notify();
       },
       (state, cx) => {
+        if (this.subscription !== subscription) return;
         this.status = state;
         cx.notify();
       },
@@ -147,7 +172,7 @@ export default class Show {
       if (this.pendingGo?.startsWith(`${view.name}#`)) {
         const go = this.pendingGo;
         this.pendingGo = null;
-        this.goTo(go, cx);
+        this.goTo(go, cx, this.pendingPerson);
       }
       if (before && before.name === view.name) this.toasts.push(cx, "The view was updated", { kind: "info", ms: 1800 });
     }
@@ -183,7 +208,7 @@ export default class Show {
 
   tick(cx) {
     const view = this.view();
-    if (!view || !shownInLayout(this.panel ? "show" : "__pane__")) return;
+    if (!view || !shownInLayout(this.panel ? "show" : "__pane__") || windowHidden()) return;
     const now = Date.now();
     // A blueprint's "updated 2m ago" moves on.
     if (now - (this.aged ?? 0) >= 15000 && view.blocks.some((b) => b.type === "blueprint")) {
@@ -320,9 +345,13 @@ export default class Show {
     if (url) hub.openUrl(url).catch(() => {});
   }
 
-  hide() {
-    if (this.pane) run("pane.close", { pane: this.pane });
-    else run("pane.close");
+  /** Closes this view's pane: the one the plugin named with `show:pane`, else the one it wrote to <name>.app (the message can
+   *  reach a view still starting); without either nothing (a close without a pane takes the focused one). */
+  async hide() {
+    const { cache, machine } = await hub.install().catch(() => ({}));
+    const kept = !this.pane && cache ? await readTextFile(`${cache}/show/${this.name}.app`, machine ? { on: machine } : undefined).then((t) => JSON.parse(t).pane).catch(() => null) : null;
+    const pane = this.pane ?? kept;
+    if (pane) run("pane.close", { pane });
   }
 
   copyCsv(cx, b) {
@@ -332,13 +361,15 @@ export default class Show {
     this.toasts.push(cx, `Copied ${b.title ?? "the table"} as CSV`, { kind: "success" });
   }
 
-  goTo(key, cx) {
+  /** A view's block brought into view; `person` false (a window command, a hub focus) leaves its keys unarmed. */
+  goTo(key, cx, person = false) {
     if (typeof key !== "string") return;
     const [name, block] = key.split("#");
     if (this.panel && name && name !== this.view()?.name) {
       // The block is found once that view arrives.
       this.pick = name;
       this.pendingGo = block ? key : null;
+      this.pendingPerson = person;
       this.subscribe(cx);
       return;
     }
@@ -347,16 +378,18 @@ export default class Show {
     const n = view && block ? Math.max(0, view.blocks.findIndex((b) => String(b.n) === block || (b.id ?? null) === block || b.title === block)) : 0;
     this.first = n;
     this.focus = view && this.interactive(view.blocks[n] ?? {}) ? n : null;
+    this.pointed = !person;
     this.handle.focus();
   }
 
-  command(c, cx) {
+  command(c, cx, key = null) {
     if (c === "focus" || c === "show:show") this.handle.focus();
     const [scope, action, ...rest] = c.split(":");
     if (scope !== "show") return;
     const arg = rest.join(":");
     if (action === "hide" && arg === this.name) this.hide();
-    else if (action === "go") this.goTo(arg, cx);
+    else if (action === "pane" && this.name && arg.startsWith(`${this.name}:`)) this.pane = arg.slice(this.name.length + 1);
+    else if (action === "go") this.goTo(arg, cx, take(c, key));
     else if (action === "copy") {
       const b = this.view()?.blocks?.[Number(arg)];
       if (b) this.copyCsv(cx, b);
@@ -410,6 +443,7 @@ export default class Show {
     if (!stops.length) return;
     const at = stops.indexOf(this.focus);
     this.focus = stops[(at < 0 ? (by > 0 ? 0 : stops.length - 1) : at + by + stops.length) % stops.length];
+    this.pointed = false;
     if (this.focus < this.first) this.first = this.focus;
   }
 
@@ -490,6 +524,7 @@ export default class Show {
         const opts = b.options ?? [];
         if (key === "j" || key === "down") st.at = Math.min(opts.length - 1, (st.at ?? -1) + 1);
         else if (key === "k" || key === "up") st.at = Math.max(0, (st.at ?? 0) - 1);
+        else if (this.pointed && (key === "enter" || /^[1-9]$/.test(key))) return this.unarmed(cx), true;
         else if (key === "enter" && st.at !== undefined) this.answer(cx, b.n, "choice", opts[st.at].label, opts[st.at].label);
         else if (/^[1-9]$/.test(key) && Number(key) <= opts.length) this.answer(cx, b.n, "choice", opts[Number(key) - 1].label, opts[Number(key) - 1].label);
         else return false;
@@ -498,6 +533,7 @@ export default class Show {
       case "confirm": {
         if (st.sent || b.answered) return false;
         if (key === "left" || key === "right") st.yes = !st.yes;
+        else if (this.pointed && (key === "enter" || key === "y")) return this.unarmed(cx), true;
         else if (key === "enter") this.answer(cx, b.n, "confirm", Boolean(st.yes), st.yes ? b.confirm_label : "cancelled");
         else if (key === "y") this.answer(cx, b.n, "confirm", true, b.confirm_label);
         else return false;
@@ -507,11 +543,16 @@ export default class Show {
     return false;
   }
 
+  /** A key on a block put in focus from outside the window: it answers nothing, and says how to. */
+  unarmed(cx) {
+    this.toasts.push(cx, "Click it to answer, or move to it first (tab)", { kind: "info" });
+  }
+
   paletteItems() {
     const view = this.view();
     const items = [];
     for (const b of view?.blocks ?? []) {
-      items.push({ label: `Go to: ${b.title ?? b.type}`, run: () => { this.first = b.n; this.focus = this.interactive(b) ? b.n : null; } });
+      items.push({ label: `Go to: ${b.title ?? b.type}`, run: () => { this.first = b.n; this.focus = this.interactive(b) ? b.n : null; this.pointed = false; } });
       if (b.type === "table" && !b.live) items.push({ label: `Copy as CSV: ${b.title ?? "table"}`, run: (cx) => this.copyCsv(cx, b) });
       if (b.type === "blueprint") for (const node of parseFlowchart(b.text).nodes.values()) items.push({ label: `Ask for a change: ${node.title}`, run: (cx) => this.askAbout(b, node, cx) });
     }
@@ -535,15 +576,34 @@ export default class Show {
   // -------------------------------------------------------------------------------------------------------------------
   // Drawing
 
-  render(cx) {
-    const k = tokens();
+  /** Changes the panel's subscription with its subject and clears the previous session before drawing. */
+  follow(cx) {
     if (this.panel) {
-      const f = focused();
-      if (f?.terminal && f.terminal !== this.terminal) {
-        this.terminal = f.terminal;
-        cx.timer.after(0, (cx) => this.subscribe(cx));
+      const terminal = followed();
+      if (terminal !== this.terminal) {
+        this.terminal = terminal;
+        this.subscription = (this.subscription ?? 0) + 1;
+        this.sub?.stop();
+        this.data = null;
+        this.pick = pendingFor(terminal);
+        this.focus = null;
+        this.asking = null;
+        this.pendingGo = null;
+        this.first = 0;
+        setShared("badge.show", null);
+        const subscription = this.subscription;
+        cx.timer.after(0, (cx) => {
+          if (this.subscription === subscription) this.subscribe(cx);
+        });
       }
     }
+  }
+
+  render(cx) {
+    this.codes.sweep();
+    cx.timer.after(0, (cx) => this.codes.make() && cx.notify());
+    const k = tokens();
+    this.follow(cx);
     const view = this.view();
     const narrow = this.width < 520;
     let root = v_flex().id("show-root").size_full().relative().bg(k.background).text_color(k.foreground).track_focus(this.handle)
@@ -608,7 +668,7 @@ export default class Show {
     let col = v_flex().id(`show-body-${view.name}-${this.first}`).flex_1().min_h(0).overflow_y_scrollbar().p(narrow ? 8 : 12).gap(12);
     if (this.first > 0) {
       col = col.child(h_flex().id("show-above").h(28).px(10).gap(6).items_center().rounded(RADIUS.md).cursor_pointer().bg(k.muted).text_size(TEXT.sm).text_color(k.mutedFg)
-        .hover((s) => s.text_color(k.foreground)).on_click((_e, cx) => { this.first = Math.max(0, this.first - 1); cx.notify(); })
+        .hover((s) => s.text_color(k.foreground)).tooltip("The block above  k").on_click((_e, cx) => { this.first = Math.max(0, this.first - 1); cx.notify(); })
         .child(Icon("chevron-up", { size: 14 })).child(`${this.first} block${this.first === 1 ? "" : "s"} above`).child(div().flex_1()).child(Kbd("k")));
     }
     return col.children(blocks.map((b) => this.card(k, b, cx, inner - (narrow ? 16 : 32), narrow)));
@@ -634,8 +694,9 @@ export default class Show {
     return v_flex().id(`show-card-${b.n}`).flex_none().gap(10).p(narrow ? 10 : 14).rounded(RADIUS.lg).border_1()
       .border_color(focused ? k.ring : k.border).bg(k.card).when(focused, (e) => e.shadow_sm())
       .on_mouse_down("left", (_e, cx) => {
-        if (this.interactive(b) && this.focus !== b.n) {
+        if (this.interactive(b) && (this.focus !== b.n || this.pointed)) {
           this.focus = b.n;
+          this.pointed = false;
           this.handle.focus();
           cx.notify();
         }
@@ -695,7 +756,7 @@ export default class Show {
 
   blockBody(k, b, cx, room, narrow) {
     switch (b.type) {
-      case "markdown": return TextView.markdown(`show-md-${this.liveKey(b)}`, String(b.text ?? "").slice(0, 24000)).selectable(true).text_size(TEXT.base).on_link_click((url) => this.openUrl(url));
+      case "markdown": return this.note(k, b);
       case "stats": return Figures(`show-stats-${b.n}`, b.items);
       case "table": return this.table(k, this.tableBlock(b), cx);
       case "chart": return this.chart(k, b, cx, room);
@@ -754,19 +815,39 @@ export default class Show {
     const st = this.state(b);
     const rows = this.rowsOf(b);
     const cols = b.columns ?? [];
+    // Columns share the width until one is dragged: then each has its own, and a table wider than its card scrolls.
+    const widths = st.widths?.length === cols.length ? st.widths : null;
+    const sized = (el, i) => (widths ? el.w(widths[i]).flex_none() : el.flex_1());
     const cell = (i, content, head) => {
-      let el = h_flex().flex_1().min_w(0).px(8).items_center();
+      let el = sized(h_flex(), i).min_w(0).px(8).items_center();
       if (b.numeric?.[i]) el = el.justify_end();
       return el.child(div().truncate().when(Boolean(b.numeric?.[i]) && !head, (e) => e.font_family("JetBrains Mono").text_size(TEXT.sm)).child(content));
     };
+    const z = () => Number(settings().zoom ?? 1) || 1;
+    if (!st.seen) st.seen = [];
+    const edge = (i) => div().id(`show-tw-${b.n}-${i}`).absolute().top(0).right(-4).w(8).h_full().cursor_col_resize()
+      .tooltip("Drag to resize the column, double-click to fit them all")
+      .on_mouse_down("left", (e, cx) => {
+        cx.stop_propagation();
+        if (e.click_count >= 2) {
+          st.widths = null;
+          st.resize = null;
+        } else {
+          st.widths = widths ?? cols.map((_, j) => Math.max(MIN_COL, Math.round(st.seen[j] ?? 120)));
+          st.resize = { i, x: e.position.x, w: st.widths[i] };
+        }
+        cx.notify();
+      });
     const header = h_flex().h(34).border_b_1().border_color(k.border).children(cols.map((c, i) => {
       const on = st.sort?.i === i;
-      return h_flex().id(`show-th-${b.n}-${i}`).flex_1().min_w(0).px(8).gap(4).items_center().cursor_pointer().when(Boolean(b.numeric?.[i]), (e) => e.justify_end())
+      return sized(h_flex().id(`show-th-${b.n}-${i}`), i).relative().min_w(0).px(8).gap(4).items_center().cursor_pointer().when(Boolean(b.numeric?.[i]), (e) => e.justify_end())
         .text_size(TEXT.sm).font_medium().text_color(on ? k.foreground : k.mutedFg).hover((s) => s.text_color(k.foreground))
         .tooltip(`Sort by ${c} (${i + 1})`)
+        .on_size_change((size) => (st.seen[i] = size.width / z()))
         .on_click((_e, cx) => { this.sortBy(st, i); cx.notify(); })
         .child(div().truncate().child(c))
-        .child(Icon(on ? (st.sort.desc ? "chevron-down" : "chevron-up") : "chevrons-up-down", { size: 12 }));
+        .child(Icon(on ? (st.sort.desc ? "chevron-down" : "chevron-up") : "chevrons-up-down", { size: 12 }))
+        .child(edge(i));
     }));
     if (!this.tableScroll) this.tableScroll = new Map();
     const key = this.liveKey(b);
@@ -781,11 +862,38 @@ export default class Show {
         cx.notify();
       });
     const height = Math.min(rows.length, 12) * ROW;
-    return v_flex().w_full().rounded(RADIUS.md).border_1().border_color(k.border).overflow_hidden()
+    const grid = v_flex().when(Boolean(widths), (e) => e.w(widths.reduce((a, w) => a + w, 0)).flex_none()).when(!widths, (e) => e.w_full())
       .child(header)
-      .child(div().relative().h(Math.max(ROW, height)).child(list).child(Scrollbar.vertical(`show-rows-${key}`).viewport_from_layout().absolute().inset_0()))
+      .child(div().relative().h(Math.max(ROW, height)).child(list).child(Scrollbar.vertical(`show-rows-${key}`).viewport_from_layout().absolute().inset_0()));
+    const table = v_flex().id(`show-table-${b.n}`).w_full().rounded(RADIUS.md).border_1().border_color(k.border).overflow_hidden();
+    // The drag follows the pointer until the press ends.
+    return followDrag(table, (e, cx) => {
+      const r = st.resize;
+      if (!r || !st.widths) return;
+      const w = Math.max(MIN_COL, Math.round(r.w + (e.position.x - r.x) / z()));
+      if (w !== st.widths[r.i]) {
+        st.widths = st.widths.map((x, j) => (j === r.i ? w : x));
+        cx.notify();
+      }
+    }, (cx) => { if (st.resize) { st.resize = null; cx.notify(); } })
+      .child(widths ? div().id(`show-tx-${b.n}`).w_full().overflow_x_scrollbar().child(grid) : grid)
       .child(h_flex().h(28).px(8).items_center().bg(alpha(k.muted, 0.5)).text_size(TEXT.xs).text_color(k.mutedFg)
         .child(`${rows.length} row${rows.length === 1 ? "" : "s"}${st.sort ? ` · by ${cols[st.sort.i]} ${st.sort.desc ? "↓" : "↑"}` : ""}`));
+  }
+
+  /** A note's Markdown, its fenced code drawn as coloured, selectable blocks. */
+  note(k, b) {
+    const key = this.liveKey(b);
+    const md = (id, text) => TextView.markdown(id, text).selectable(true).text_size(TEXT.base).on_link_click((url) => this.openUrl(url));
+    const parts = segments(String(b.text ?? "").slice(0, 24000));
+    if (!parts.some((p) => p.code)) return md(`show-md-${key}`, String(b.text ?? "").slice(0, 24000));
+    return v_flex().w_full().gap(6).children(parts.map((p, i) => {
+      if (!p.code) return md(`show-md-${key}-${i}`, p.text);
+      const id = `show-code-${key}-${i}`;
+      return v_flex().w_full().rounded(RADIUS.md).border_1().border_color(k.border).bg(k.card).overflow_hidden()
+        .when(Boolean(p.lang), (e) => e.child(h_flex().h(24).px(12).items_center().border_b_1().border_color(k.border).text_size(TEXT.xs).text_color(k.dim).child(p.lang)))
+        .child(this.codes.view(id, p.lang, p.text.replace(/\n$/, ""), k));
+    }));
   }
 
   // Charts and diagrams -------------------------------------------------------------------------------------------------
@@ -979,13 +1087,11 @@ export default class Show {
           if (e.local_position) st.split = Math.max(0, Math.min(100, (e.local_position.x / w) * 100));
           cx.notify();
         })
-        .on_mouse_up("left", (_e, cx) => { st.drag = false; cx.notify(); })
-        .on_hover((on, cx) => { if (!on) st.drag = false; cx.notify(); })
-        .on_mouse_move((e, cx) => {
-          if (!st.drag) return;
+        .when(true, (el) => followDrag(el, (e, cx) => {
+          if (!st.drag || !e.local_position) return;
           st.split = Math.max(0, Math.min(100, (e.local_position.x / w) * 100));
           cx.notify();
-        })
+        }, (cx) => { if (st.drag) { st.drag = false; cx.notify(); } }))
         .child(image(c.rel).absolute().left(0).top(0).w(w).h(h))
         .child(div().absolute().left(0).top(0).h(h).w((w * split) / 100).overflow_hidden().child(image(a.rel).absolute().left(0).top(0).w(w).h((w * a.h) / a.w)))
         .child(div().absolute().top(0).h(h).w(2).ml(-1).left((w * split) / 100).bg(k.background))
@@ -1073,7 +1179,7 @@ export default class Show {
             .border_color(on ? k.ring : k.border).bg(on ? alpha(k.ring, 0.08) : k.card).hover((s) => s.bg(k.accent))
             .on_hover((h, cx) => { if (h && st.at !== i) { st.at = i; cx.notify(); } })
             .on_click(pick(o))
-            .child(i < 9 ? Kbd(String(i + 1)) : div().w(20))
+            .child(i < 9 ? ChoiceKey(i + 1) : div().w(20))
             .child(div().flex_1().min_w(0).text_size(TEXT.base).child(o.label))
             .child(Icon("corner-down-left", { size: 14, color: on ? k.ring : k.dim }));
         }))
@@ -1095,7 +1201,7 @@ export default class Show {
       .when(Boolean(done), (e) => e.child(this.answeredRow(k, done, done !== "cancelled")))
       .when(!done, (e) => e.child(h_flex().gap(8).justify_end()
         .child(Button(`show-no-${b.n}`, { label: "Cancel", variant: "outline", onClick: (_e, cx) => this.answer(cx, b.n, "confirm", false, "cancelled") }))
-        .child(Button(`show-yes-${b.n}`, { label: b.confirm_label ?? "Confirm", variant: "destructive", kbd: "y", onClick: (_e, cx) => this.answer(cx, b.n, "confirm", true, b.confirm_label ?? "Confirm") }))));
+        .child(Button(`show-yes-${b.n}`, { label: b.confirm_label ?? "Confirm", variant: "destructive", kbd: this.pointed && this.focus === b.n ? undefined : "y", onClick: (_e, cx) => this.answer(cx, b.n, "confirm", true, b.confirm_label ?? "Confirm") }))));
   }
 
   // Footer and palette -------------------------------------------------------------------------------------------------
@@ -1119,6 +1225,8 @@ export default class Show {
     const hints = typing ? [["⏎", this.asking ? "send to the session" : "add the comment"], ["esc", "cancel"]]
       : b ? [...(by[b.type] ?? []), ["esc", "leave"]]
       : [["j/k", "blocks"], ["tab", "focus"], ["^P", "commands"], ...(view.url ? [["o", "page"]] : []), ...(this.name ? [["q", "hide"]] : [])];
+    // Cockpit Chat keeps keys to tooltips: there the hints line goes.
+    if (layoutName() === "cockpit-chat") return div();
     return h_flex().h(30).flex_none().px(12).gap(12).items_center().border_t_1().border_color(k.border).overflow_hidden().text_size(TEXT.xs).text_color(k.mutedFg)
       .children(hints.map(([key, what]) => h_flex().flex_none().gap(4).items_center().child(Kbd(key)).child(what)));
   }

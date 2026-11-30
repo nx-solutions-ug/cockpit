@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Details, TAIL_SCRIPT, contextLeft, lastModel, modelName, quotaSlots, statusLine, turnOf } from "../mods/cockpit/claude.js";
+import { Details, TAIL_SCRIPT, contextLeft, lastModel, modelName, quotaSlots, splitQuota, statusLine, turnOf } from "../mods/cockpit/claude.js";
 
 test("the context left is what Claude Code has not used, amber under 25 and red under 10", () => {
   assert.deepEqual(contextLeft(40), { left: 60, level: "ok" });
@@ -41,10 +41,23 @@ test("model ids read as people say them", () => {
   assert.equal(modelName(null), null);
 });
 
-test("the sidebar always shows 5h then 7d, a window not reported as missing", () => {
-  assert.deepEqual(quotaSlots([{ name: "7d", percent: 19 }]), [{ name: "5h", missing: true }, { name: "7d", percent: 19 }]);
-  assert.deepEqual(quotaSlots([{ name: "7d", percent: 19 }, { name: "5h", percent: 42 }]).map((q) => q.name), ["5h", "7d"]);
+test("the sidebar always shows Claude's 5h then 7d, a window not reported as missing", () => {
+  const h5 = { agent: "claude", name: "5h", percent: 42 };
+  const d7 = { agent: "claude", name: "7d", percent: 19 };
+  assert.deepEqual(quotaSlots([d7]), [{ name: "5h", missing: true }, d7]);
+  assert.deepEqual(quotaSlots([d7, h5]), [h5, d7]);
   assert.deepEqual(quotaSlots(null), [{ name: "5h", missing: true }, { name: "7d", missing: true }]);
+});
+
+test("another provider's windows never show as Claude's, whatever their order, and keep their own bars", () => {
+  const claude = { agent: "claude", name: "5h", percent: 42 };
+  const codex = [{ agent: "codex", name: "5h", percent: 91 }, { agent: "codex", name: "7d", percent: 12 }];
+  for (const quota of [[claude, ...codex], [...codex, claude]]) assert.deepEqual(quotaSlots(quota), [claude, { name: "7d", missing: true }]);
+  assert.deepEqual(quotaSlots(codex), [{ name: "5h", missing: true }, { name: "7d", missing: true }]);
+  assert.deepEqual(quotaSlots([{ name: "5h", percent: 91 }])[0], { name: "5h", missing: true }, "a window of no named provider is nobody's");
+  const rows = [{ agent: "claude" }, { program: { key: "claude" } }, { program: "codex" }, { agent: "gemini" }];
+  assert.deepEqual(splitQuota([...codex, claude], rows), { claude: [claude], others: codex, rows: [rows[2], rows[3]] });
+  assert.deepEqual(splitQuota(null, null), { claude: [], others: [], rows: [] });
 });
 
 test("details are read once per session and turn, and again when the turn moves", async () => {

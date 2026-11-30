@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { DEFAULT_SPACES, badgeDue, customApps, parseBadge, pinnedApps, spaceNames, withOwnBlocks } from "../mods/cockpit/apps.js";
+import { DEFAULT_SPACES, badgeDue, customApps, parseBadge, pinnedApps, shownApps, spaceNames, withOwnBlocks } from "../mods/cockpit/apps.js";
 
 const config = ["inbox", "terminal", { name: "notes", child: "notes-board", label: "Notes", icon: "file-text", key: "⌘⌥8" }, "to-do", { name: "acme/api", cwd: "~/src/api", icon: "" }];
 
@@ -30,7 +30,16 @@ test("the sidebar shows cockpit's apps and your blocks in the config's order, ea
 
 test("a block of your own does not take the place of one of cockpit's apps", () => {
   const spaces = [{ name: "inbox", child: "other", label: "Other" }];
-  assert.deepEqual(pinnedApps(spaceNames(spaces), customApps(spaces)), [{ name: "inbox", child: "inbox", label: "Inbox", icon: "inbox", key: "⌘⌥1" }]);
+  assert.deepEqual(pinnedApps(spaceNames(spaces), customApps(spaces)), [{ name: "inbox", child: "inbox", label: "Inbox", icon: "inbox", command: "cockpit.go:inbox" }]);
+});
+
+test("each app names the command its key is bound to; Cockpit Chat shows a block of your own only when it has it", () => {
+  const apps = pinnedApps(spaceNames(config), customApps(config));
+  assert.deepEqual(apps.map((a) => a.command), ["cockpit.go:inbox", "cockpit.go:notes-board", "cockpit.go:todo"]);
+  const names = (layout, has) => shownApps(apps, layout, has).map((a) => a.name);
+  assert.deepEqual(names("cockpit", () => false), ["inbox", "notes", "to-do"]);
+  assert.deepEqual(names("cockpit-chat", () => false), ["inbox", "to-do"]);
+  assert.deepEqual(names("cockpit-chat", (child) => child === "notes-board"), ["inbox", "notes", "to-do"]);
 });
 
 test("a block of your own keeps its mod, props and badge command; a badge polls at most once a minute", () => {

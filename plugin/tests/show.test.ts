@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { answerText, blueprintName, collectAnswers, isBlueprintFile, viewError } from '../hooks/show'
+import { answerText, blueprintName, collectAnswers, isBlueprintFile, present, viewError, viewOwner } from '../hooks/show'
 import { SHOW_CASES } from './fixtures/show-cases'
 
 const HOME = '/home/me'
@@ -80,4 +80,31 @@ test('a blueprint is one Mermaid flowchart per view, named after its session', a
 test('a click on a blueprint box reads as a change request about it', async () => {
   const ask = { block: 0, type: 'blueprint', value: { node: 'B', label: 'Count calls', text: 'count per org, not per user' }, label: 'Count calls' }
   expect(answerText('blueprint-3f2a1c9d', ask, { type: 'blueprint' })).toBe('In the blueprint, about «Count calls» (box B): count per org, not per user')
+})
+
+test("a view is its app terminal's, else the driven session's whose key its environment holds", async () => {
+  const withEnv = (key: string | undefined) => ({ env: { get: async (name: string) => (name === 'COCKPIT_SESSION_KEY' ? key : undefined) } }) as unknown as Parameters<typeof viewOwner>[0]
+  const app = { frontend: 'app', terminal: 't42', paneId: 'p1' } as unknown as Parameters<typeof viewOwner>[1]
+  expect(await viewOwner(withEnv('claude:1794-0'), app)).toBe('t42')
+  expect(await viewOwner(withEnv('claude:1794-0'), undefined)).toBe('claude:1794-0')
+  expect(await viewOwner(withEnv('claude:1794-0/../x'), undefined)).toBe(undefined)
+  expect(await viewOwner(withEnv(undefined), undefined)).toBe(undefined)
+})
+
+test('an app view is told its own pane, so hiding it never closes another', async () => {
+  const done: string[][] = []
+  const fake = {
+    env: { get: async (name: string) => (name === 'HOME' ? HOME : undefined) },
+    fs: { stat: async () => Promise.reject(new Error('ENOENT')), read: async () => Promise.reject(new Error('ENOENT')), write: async () => {} },
+    session: { id: async () => 's1' },
+    process: {
+      run: async (argv: string[]) => {
+        done.push(argv)
+        return ran(0, '{"pane":"w1:t2:p7"}')
+      },
+    },
+  } as unknown as Parameters<typeof present>[0]
+  const here = { pane: 'app:t1', tab: 'tab', space: 'space', frontend: 'app', terminal: 't1', paneId: 'p1' } as const
+  await present(fake, 'quota', { title: 'Quota', at: 1, session: 's1', blocks: [{ type: 'markdown', text: 'x' }] }, here)
+  expect(done.some(argv => argv.includes('cockpit.show:pane:quota:w1:t2:p7'))).toBe(true)
 })

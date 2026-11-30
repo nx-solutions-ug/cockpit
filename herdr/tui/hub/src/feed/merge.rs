@@ -14,10 +14,15 @@ pub const CI_VERSION: i64 = 3;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct InboxPart {
     pub github: Option<[Value; 5]>,
+    /// The review requests by bots, as PRs, when the hub reads GitHub itself: what the Review section folds away. A code
+    /// host's server gives none, and the section then only counts its bots (`botRepos`).
+    pub bots: Vec<Value>,
     pub tickets: Option<Vec<Value>>,
     /// The deploys of tickets waiting for production and my previews, when the hub reaches the platform itself.
     pub platform: Option<(Value, Value)>,
     pub errors: Vec<String>,
+    /// How fresh the inbox's sources are (`hub.fresh`), when the feed knows.
+    pub fresh: Value,
 }
 
 const GITHUB_FIELDS: [&str; 5] = ["direct", "team", "botRepos", "mine", "merged"];
@@ -45,6 +50,7 @@ pub fn merge_inbox(file: &Value, part: &InboxPart, now: u64) -> Value {
         for (name, value) in GITHUB_FIELDS.iter().zip(fields) {
             inbox[*name] = value.clone();
         }
+        inbox["botPrs"] = json!(part.bots);
         hub["github"] = json!(now);
     }
     if let Some(tickets) = &part.tickets {
@@ -60,6 +66,9 @@ pub fn merge_inbox(file: &Value, part: &InboxPart, now: u64) -> Value {
     }
     hub["at"] = json!(now);
     hub["errors"] = json!(part.errors);
+    if part.fresh.as_object().is_some_and(|f| !f.is_empty()) {
+        hub["fresh"] = part.fresh.clone();
+    }
     inbox["errors"] = json!(theirs.into_iter().chain(part.errors.iter().map(|e| json!(e))).collect::<Vec<_>>());
     inbox["hub"] = hub;
     inbox
@@ -99,9 +108,11 @@ mod tests {
     fn part(errors: &[&str]) -> InboxPart {
         InboxPart {
             github: Some([json!([{"url": "d"}]), json!([]), json!(["api"]), json!([{"url": "m"}]), json!([])]),
+            bots: vec![json!({"repo": "api", "url": "b"})],
             tickets: None,
             platform: None,
             errors: errors.iter().map(|e| e.to_string()).collect(),
+            fresh: Value::Null,
         }
     }
 
@@ -112,6 +123,7 @@ mod tests {
         let inbox = merge_inbox(&file, &part(&["GitHub: HTTP 502"]), 100);
         assert_eq!(inbox["direct"], json!([{"url": "d"}]));
         assert_eq!(inbox["botRepos"], json!(["api"]));
+        assert_eq!(inbox["botPrs"], json!([{"repo": "api", "url": "b"}]));
         assert_eq!((&inbox["tickets"], &inbox["deploys"], &inbox["modAt"]), (&file["tickets"], &file["deploys"], &json!(5)));
         assert_eq!(inbox["errors"], json!(["Previews failed", "GitHub: HTTP 502"]));
         assert_eq!(inbox["hub"], json!({"at": 100, "github": 100, "errors": ["GitHub: HTTP 502"]}));
@@ -138,6 +150,17 @@ mod tests {
         let part = InboxPart { platform: Some((json!({"ENG-1": [{"isLive": true}]}), json!([{"id": "p1"}]))), ..InboxPart::default() };
         let inbox = merge_inbox(&Value::Null, &part, 7);
         assert_eq!((&inbox["deploys"]["ENG-1"][0]["isLive"], &inbox["previews"][0]["id"], &inbox["hub"]["platform"]), (&json!(true), &json!("p1"), &json!(7)));
+    }
+
+    #[test]
+    fn the_sources_freshness_rides_in_the_hubs_record() {
+        let fresh = json!({"github": {"source": "github", "at": 7, "error": null}});
+        let inbox = merge_inbox(&Value::Null, &InboxPart { fresh: fresh.clone(), ..InboxPart::default() }, 7);
+        assert_eq!(inbox["hub"]["fresh"], fresh);
+        let again = merge_inbox(&inbox, &InboxPart::default(), 9);
+        assert_eq!(again["hub"]["fresh"], fresh, "a round that read none of them keeps what was known");
+        let mods = mod_inbox(&again, json!({"version": 1, "tickets": []}).as_object().unwrap());
+        assert_eq!(mods["hub"]["fresh"], fresh, "the mod's part leaves it alone");
     }
 
     #[test]

@@ -3,10 +3,12 @@ import type { EngineInterface, SessionMeasureInput } from 'claude-code'
 
 import { clashWith } from './activity'
 import { ciMark, notify, readCi } from './ci'
-import { cacheDir, home, loadConfig } from './config'
+import { cacheDir, claudeDir, home, limitsFile, loadConfig, writeAtomic } from './config'
 import { reportFacts } from './facts'
 import { appDo, appSpaces, browsersBeside, findTerminal, herdr, hereSoon, inboxSpace, placeHere, placeOf } from './herdr'
 import type { Here } from './herdr'
+import type { Inbox, Pr } from '../types'
+
 import { isDeploying, isFailing, isOldReview, ticketKey } from './match'
 import { siteMark } from './sites'
 import { ICON } from './icons'
@@ -22,8 +24,9 @@ const views = atom({ plugin: 'cockpit', key: 'views' } as const, [])
 const work = atom({ plugin: 'cockpit', key: 'work' } as const, null)
 type Limit = { name: string; percent: number; resetsAt?: string }
 
-// What the herdr sidebar shows: counts and limits on the inbox space's row, and on this agent's rows its context,
-// its repo and branch, and the page beside it. The same facts go to the hub for the Herdr app's `agents` view.
+// What the herdr sidebar shows: counts on the inbox space's row, and on this agent's rows its context, repo, branch and
+// the page beside it, the same facts going to the hub for the Herdr app. The `$limits` token is the hub's, from the
+// limits.json written here.
 
 const tokenArgs = (args: string[], tokens: [string, string | undefined][]) => {
   for (const [name, value] of tokens) args.push(...(value === undefined ? ['--clear-token', name] : ['--token', `${name}=${value}`]))
@@ -31,15 +34,6 @@ const tokenArgs = (args: string[], tokens: [string, string | undefined][]) => {
 }
 
 let lastDashboard = ''
-
-async function readLimits($: $): Promise<Limit[]> {
-  try {
-    const { at, limits } = JSON.parse(await $.fs.read(`${await cacheDir($)}/limits.json`)) as { at: number; limits: Limit[] }
-    return Date.now() - at < 6 * 3600_000 ? limits : []
-  } catch {
-    return []
-  }
-}
 
 export async function reportDashboard($: $) {
   const data = await read($, inbox)
@@ -50,14 +44,12 @@ export async function reportDashboard($: $) {
   const team = data.team.filter(pr => !mutedRepos.includes(pr.repo) && !isOldReview(pr)).length
   const failing = data.mine.filter(isFailing).length
   const working = data.tickets.filter(t => t.statusType === 'started' && !isDeploying(t)).length
-  const limits = await readLimits($)
 
   const tokens: [string, string | undefined][] = [
     ['review', direct + team === 0 ? `${ICON.review}  nothing to review` : `${ICON.review}  ${direct} you · ${team} team`],
     ['ci_fail', failing > 0 ? `${ICON.fail}  ${failing} failing` : undefined],
     ['ci_ok', failing === 0 ? `${ICON.ok}  all green` : undefined],
     ['tickets', `${ICON.ticket}  ${working} active · ${data.tickets.length}`],
-    ['limits', limits.length > 0 ? `${ICON.gauge}  ${limits.map(l => `${l.name} ${Math.round(l.percent)}%`).join(' · ')}` : undefined],
   ]
   const key = `${space}|${JSON.stringify(tokens)}`
   if (key === lastDashboard) return
@@ -92,18 +84,37 @@ export function fitWork(repo: string, named: string | undefined, ci: string | un
   return candidates.find(c => cells(c) <= room) ?? candidates[candidates.length - 1]
 }
 
-// A topic in `room` cells, whole words only.
+// A topic in `room` cells: whole words while they still fill half the room, else cut inside the text with "…", so
+// "review observability-tf#156" reads "review observability-tf…", not "review".
 export function fitWords(text: string, room: number) {
   if (cells(text) <= room) return text
   const words = text.split(' ')
+  if (words.length === 1) return text
   while (words.length > 1 && cells(words.join(' ')) > room) words.pop()
-  return words.join(' ')
+  const kept = words.join(' ')
+  if (cells(kept) * 2 >= room && cells(kept) <= room) return kept
+  return `${[...text].slice(0, room - 1).join('').trimEnd()}…`
 }
 
 // What the context gauge takes on the agent row, with herdr's " · " before it; the topic leaves it that room.
 let ctxCells = 8
 
 const glyph = (percent: number) => (percent < 12.5 ? '○' : percent < 37.5 ? '◔' : percent < 62.5 ? '◑' : percent < 87.5 ? '◕' : '●')
+
+let limitsDir = ''
+
+// The limits of this session's account, under its config folder's own file, so two accounts never write over each other;
+// limits.json too on `~/.claude`, which a hub that knows one account reads.
+export async function writeLimits($: $, limits: Limit[]) {
+  const [cache, dir] = [await cacheDir($), await claudeDir($)]
+  if (limitsDir !== cache) {
+    await $.process.run(['mkdir', '-p', `${cache}/limits`])
+    limitsDir = cache
+  }
+  const at = Date.now()
+  await writeAtomic($, `${cache}/${limitsFile(dir)}`, JSON.stringify({ at, dir, limits }))
+  if (dir === `${await home($)}/.claude`) await writeAtomic($, `${cache}/limits.json`, JSON.stringify({ at, limits }))
+}
 
 // Context, limits and current work: status line, agent rows, shared limits file.
 export async function reportUsage($: $, e: SessionMeasureInput) {
@@ -116,10 +127,9 @@ export async function reportUsage($: $, e: SessionMeasureInput) {
   $.ui.status(undefined)
   await update($, usage, () => ({ limits: limits.map(l => ({ name: l.name, percent: l.percent })) }))
 
-  if (limits.length > 0) {
-    await $.fs.write(`${await cacheDir($)}/limits.json`, JSON.stringify({ at: Date.now(), limits }))
-    await reportDashboard($)
-  }
+  // The hub reads it for every surface: the herdr sidebar's `$limits`, the Herdr app's bars and the Usage sheet.
+  // A write that fails leaves the last reading, which the hub keeps reading.
+  if (limits.length > 0) await writeLimits($, limits).catch(() => undefined)
 
   const here = await hereSoon($)
   if (!here) return
@@ -137,7 +147,7 @@ export async function reportUsage($: $, e: SessionMeasureInput) {
   const branch = current ? await branchOf($, current) : undefined
   const data = await read($, inbox)
   const pr = current && branch ? data?.mine.find(p => p.repo === current.repo && p.branch === branch) : undefined
-  const { tickets, ci } = await loadConfig($)
+  const { tickets, ci, links } = await loadConfig($)
   const named = branch && (ticketKey(branch, data, tickets.keys) ?? branch.replace(/^[^/]+\//, '').slice(0, 14))
   const run = current && branch ? (await readCi($))?.runs.find(r => r.repo === current.repo && r.branch === branch) : undefined
   // The row sits under the agent's topic, two cells in.
@@ -156,13 +166,20 @@ export async function reportUsage($: $, e: SessionMeasureInput) {
     cwd: current?.dir ?? null,
     repo: current?.repo ?? null,
     branch: branch ?? null,
-    ticket: (branch && ticketKey(branch, data, tickets.keys)) || null,
-    pr: pr ? { number: pr.number, url: pr.url, failing: isFailing(pr) } : focus ? { number: focus.number, url: focus.url, failing: false } : null,
+    ...branchFacts(links.fromBranch, branch, pr, focus ?? undefined, data, tickets.keys),
     ci: run ? { running: run.isRunning, done: run.done, total: run.total } : null,
     clash: other ? { label: otherLabel ?? other.space, space: other.space, tab: other.tab ?? null } : null,
   }).catch(() => undefined)
   if (here.frontend === 'app') return
   await herdr($, tokenArgs(['pane', 'report-metadata', here.pane, '--source', 'cockpit'], tokens))
+}
+
+// The ticket and PR the branch gives as facts for the hub, only when `links.fromBranch` asks for them; the PR a review
+// session was opened on is the session's own and stays.
+export function branchFacts(fromBranch: boolean, branch: string | undefined, pr: Pr | undefined, focus: { number: number; url: string } | undefined, data: Inbox | null, keys: string[]) {
+  const ticket = fromBranch && branch ? (ticketKey(branch, data, keys) ?? null) : null
+  const mine = fromBranch && pr ? { number: pr.number, url: pr.url, failing: isFailing(pr) } : null
+  return { ticket, pr: mine ?? (focus ? { number: focus.number, url: focus.url, failing: false } : null) }
 }
 
 export function clearRows($: $, pane: string) {
@@ -208,7 +225,7 @@ export async function reportSide($: $) {
   const tokens: [string, string | undefined][] = right
     ? [['agent', clip(topic, 12)], ['side_sep', '│'], ['side', extra > 0 ? `${right} +${extra}` : right]]
     : [['agent', fitWords(topic, (await sidebarWidth($)) - 2 - ctxCells)], ['side_sep', undefined], ['side', undefined]]
-  await reportFacts($, here, { task: topic || null, page: shown?.url ?? null, pageTitle: shown?.title || null, views: (await read($, views)).map(v => ({ name: v.name, open: v.isOpen })) }).catch(() => undefined)
+  await reportFacts($, here, { page: shown?.url ?? null, pageTitle: shown?.title || null, views: (await read($, views)).map(v => ({ name: v.name, open: v.isOpen })) }).catch(() => undefined)
   const key = JSON.stringify(tokens)
   if (key === lastRow) return
   if ((await herdr($, tokenArgs(['pane', 'report-metadata', here.pane, '--source', 'cockpit'], tokens))).exitCode === 0) lastRow = key
