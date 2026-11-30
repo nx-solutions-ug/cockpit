@@ -733,7 +733,7 @@ export default class Home {
                   .text_color(k.foreground)
                   .child("cockpit puts every coding agent beside its work: whose move it is, its ticket, PR, CI and deploy, with your inbox, runbooks, meetings and releases one key away."),
               )
-              .child(way("install-claude", "In Claude Code", ["/plugin install cockpit --marketplace quaresc/cockpit", "/cockpit:setup"]))
+              .child(way("install-claude", "In Claude Code", ["/plugin install cockpit --marketplace nx-solutions-ug/cockpit", "/cockpit:setup"]))
               .child(way("install-shell", "With any other agent, in a shell", ["curl -fsSL https://raw.githubusercontent.com/quaresc/cockpit/main/install.sh | sh", "cockpit setup"]))
               .child(
                 h_flex()

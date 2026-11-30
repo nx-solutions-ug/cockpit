@@ -383,7 +383,9 @@ fn setup(io: &mut Io) {
         }
     }
     if installed.iter().any(|a| a.id == "claude") {
-        println!("\nClaude Code: /plugin install cockpit --marketplace quaresc/cockpit, then /cockpit:setup maps your connectors (tickets, CI, calendar).");
+        println!(
+            "\nClaude Code: /plugin install cockpit --marketplace nx-solutions-ug/cockpit, then /cockpit:setup maps your connectors (tickets, CI, calendar)."
+        );
     }
     println!("\nDone. cockpit doctor checks the whole setup at any time.");
 }

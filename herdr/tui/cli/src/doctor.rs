@@ -747,7 +747,7 @@ impl Doctor {
             }
         }
         if installed.is_empty() {
-            let line = "Claude plugin not installed → /plugin install cockpit --marketplace quaresc/cockpit";
+            let line = "Claude plugin not installed → /plugin install cockpit --marketplace nx-solutions-ug/cockpit";
             if is_default {
                 fail("claude.plugin", line);
             } else {

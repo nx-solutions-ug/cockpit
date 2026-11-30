@@ -98,7 +98,7 @@ with AskUserQuestion, multi-select, preselecting nothing: GitHub PRs inbox, tick
 
 9. **Spaces.** Run `sh <plugin_root>/ensure-spaces.sh` then `sh <plugin_root>/pin-spaces.sh`, and check with `herdr workspace list` that the pinned spaces exist.
 
-9b. **Other agents.** When step 2b listed installed agents other than Claude Code with `"connected": false`, ask whether they should get cockpit's tools too (show, search, changes, report_step, through their own MCP config); on yes run `sh <plugin_root>/cockpit.sh agents connect <their ids>` and say what it printed: each config is backed up first and only cockpit's entry is added. Codex users can take the Codex plugin instead (`codex plugin marketplace add quaresc/cockpit`, then `codex plugin add cockpit@cockpit`).
+9b. **Other agents.** When step 2b listed installed agents other than Claude Code with `"connected": false`, ask whether they should get cockpit's tools too (show, search, changes, report_step, through their own MCP config); on yes run `sh <plugin_root>/cockpit.sh agents connect <their ids>` and say what it printed: each config is backed up first and only cockpit's entry is added. Codex users can take the Codex plugin instead (`codex plugin marketplace add nx-solutions-ug/cockpit`, then `codex plugin add cockpit@cockpit`).
 
 10. **Notifications (macOS).** Run `sh <plugin_root>/notifier/build.sh` (it needs `swiftc`, from `xcode-select --install`), then `COCKPIT_APP_WAIT=0 sh <plugin_root>/app.sh notify "Cockpit" "Notifications are on" "space:inbox"`, and ask me to click Allow when macOS asks about Cockpit's notifications. In the Herdr app, a notification shows as Herdr's own toast while its window is in front, and as this system one otherwise.
 
