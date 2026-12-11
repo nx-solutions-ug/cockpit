@@ -61,7 +61,9 @@ mod tests {
     fn each_target_leads_to_its_place() {
         let at = |kind: &str, id: &str| place(&json!({"type": kind, "id": id}));
         assert_eq!(at("url", "https://acme.example/browse/ENG-412"), Ok(Place::Open("https://acme.example/browse/ENG-412".into())));
-        assert_eq!(at("file", "/home/me/.cache/handoffs/api/eng-412-drafts.md"), Ok(Place::Open("/home/me/.cache/handoffs/api/eng-412-drafts.md".into())));
+        // An absolute path is one with a drive on Windows.
+        let drafts = if cfg!(windows) { "C:/Users/me/.cache/handoffs/api/eng-412-drafts.md" } else { "/home/me/.cache/handoffs/api/eng-412-drafts.md" };
+        assert_eq!(at("file", drafts), Ok(Place::Open(drafts.into())));
         assert_eq!(at("terminal", "t3"), Ok(Place::Terminal("t3".into())));
         assert_eq!(at("monitor", "web"), Ok(Place::App("monitor", "web".into())));
         assert_eq!(at("routine", "nightly-digest"), Ok(Place::App("routines", "nightly-digest".into())));
