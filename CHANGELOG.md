@@ -5,6 +5,61 @@ Each version is tagged `v<version>` and has a GitHub release with these notes, b
 plugin, share the version with the apps (`herdr/tui/Cargo.toml`), whose binaries the release builds; the section for it
 must be here first.
 
+## 1.10.4 (2026-12-10)
+
+- Changed: Cockpit Chat types and scrolls smoothly on long conversations, laying out only the messages near the screen
+- Fix: Earlier messages loads the next page every time it is clicked
+- Changed: Runbooks list the runbooks beside their steps with their ticket and title, and group the steps into now, next and done
+- Changed: a step's status is one word with its detail under the step; the details panel shows it whole, and notes render their code
+- Changed: a question's choices show their whole label and detail, and a form asking several questions says how many are left
+
+## 1.10.3 (2026-12-10)
+
+- Fix: the chat no longer shows "This view could not be re-rendered" on a conversation with a long line full of brackets (#162)
+- New: Start work picks the Claude Code account a session runs on, on a machine with several (#119)
+- Fix: on Windows, Files' Move to the Recycle Bin sends the file there instead of a hidden folder (#161)
+- Changed: the gallery cards are drawn, and the READMEs say what each mod gives you (#160)
+
+## 1.10.2 (2026-12-08)
+
+- Fix: an idle agent's row no longer shows the branch, PR and CI another session switched its checkout to (#158)
+- Fix: an agent that moved to another checkout keeps the path of its own transcript (#158)
+- Fix: past 60 review requests, the inbox leaves out the oldest instead of a set picked by relevance (#158)
+- Fix: Windows updates delete the folders they replace instead of leaving about 3 MB behind each time (#156)
+
+## 1.10.1 (2026-12-07)
+
+- Fix: Home's agent cards show their CPU and memory chip (#154)
+- Fix: a /todo or /cockpit of your own keeps working beside cockpit, and the session's refreshes still start (#154)
+- Fix: after /clear, pane answers, refreshes and the heartbeat start again (#154)
+- Fix: a / command with a colon, an underscore or an accent typed in the chat no longer leaves half of it in the terminal and swallows the next message (#154)
+- Fix: a chat opened with a slash command shows its conversation once the agent answers (#154)
+- Fix: a to-do file with Windows line endings keeps them (#147)
+- Fix: the runbook tells a live refresh from an ended one on every platform (#148)
+- New: experimental Windows builds of the CLI, hub, app mod and Claude plugin (#144, #146, #149)
+
+## 1.10.0 (2026-12-01)
+
+- New: five of cockpit's views are mods of their own for the Herdr gallery, to put in a layout of your own: links, browser, show, review and hub (inbox, monitor, runbook, routines, todo, mail, meetings) (#142)
+- New: a mod copied without cockpit installed shows how to install it, in place (#142)
+- Changed: the gallery pictures, the layout's and each mod's, are cards drawn from the window's screenshots (#142)
+
+## 1.9.1 (2026-12-01)
+
+- Fix: the repositories a chat works in are found through quoted paths and chained commands (#140)
+- Fix: a chat session that starts without output is ended instead of left running (#140)
+- Fix: account folders show as they are stored, and a locked worktree is found through its real path (#140)
+- New: groundwork for Windows, the hub and the crates it uses build and pass their tests there; no Windows release yet (#140)
+
+## 1.9.0 (2026-11-30)
+
+- New: the editor opens files in tabs, a single click in a temporary one, with find and replace, :line to go to a line, and a strip of what changed since the last commit (#138)
+- New: Go to file (⌘P) finds any file of the project as you type; name:12 goes to a line, ⌘⏎ puts @path in the chat (#138)
+- New: Search (⌃⌘6, ⌘⇧F) searches the project with ripgrep; Replace all shows every change as a diff first and can be undone (#138)
+- New: the Git panel replaces Changes: stage files or single hunks, commit, browse History as a branch graph and Refs, fetch, pull and push (#138)
+- New: Files filters the whole project, dims what git ignores, and makes, renames, duplicates and trashes files (#138)
+- New: Usage says whether each limit will last at the pace it is used, and where the tokens went by project, session and model (#138)
+
 ## 1.8.0 (2026-11-30)
 
 - New: reload.sh takes --idle and --force in any order; --force reloads every Claude session, whatever cockpit it runs (#135)

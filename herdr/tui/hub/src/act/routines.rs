@@ -276,9 +276,24 @@ fn in_tab(ctx: &mut Ctx, cwd: &str, label: &str, line: &str) -> Res {
 pub fn edit(ctx: &mut Ctx, args: &[Value]) -> Res {
     let r = routine(&Setup::live(), &slug(args)?)?;
     let path = r.path.to_string_lossy().into_owned();
-    in_tab(ctx, &routines::dir().to_string_lossy(), &format!("✎ {}", cut(&r.name, 28)), &format!("${{EDITOR:-vi}} {}", quote(&path)))?;
+    in_tab(ctx, &routines::dir().to_string_lossy(), &format!("✎ {}", cut(&r.name, 28)), &edit_line(&path))?;
     ctx.note(format!("editing {}", r.name));
     Ok(())
+}
+
+/// The editor command typed into the new tab's shell.
+fn edit_line(path: &str) -> String {
+    // shortcut: assumes the Windows tab uses PowerShell, upgrade when herdr reports its shell. A whole-value path with
+    // flags and spaces is not split apart; an EDITOR that does not resolve as a whole splits on whitespace.
+    #[cfg(windows)]
+    return format!(
+        "$e = \"$env:EDITOR\".Trim().Trim('\"').Trim(); if ($e -eq '') {{ $e = 'notepad.exe' }}; \
+         $w = @(if (Get-Command $e -ErrorAction Ignore) {{ $e }} else {{ $e -split '\\s+' }}); \
+         $r = @($w | Select-Object -Skip 1); & $w[0] @r {}",
+        cockpit_core::platform::ps_quote(path)
+    );
+    #[cfg(unix)]
+    format!("${{EDITOR:-vi}} {}", quote(path))
 }
 
 /// A run's whole output in cockpit's reader (`cockpit show`), in a tab of the actions space: the given run, else the
@@ -299,8 +314,18 @@ pub fn output(ctx: &mut Ctx, args: &[Value]) -> Res {
     // A tab still open on an earlier run redraws with this one.
     files::write(&dir.join(format!("{name}.json")), &output_view(&label, &path, now_ms())).map_err(|e| e.to_string())?;
     let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| "cockpit".into());
-    in_tab(ctx, &setup.runs.to_string_lossy(), &label, &format!("exec {} show {}", quote(&exe), quote(&name)))?;
+    in_tab(ctx, &setup.runs.to_string_lossy(), &label, &output_line(&exe, &name))?;
     Ok(())
+}
+
+/// The reader command typed into the new tab's shell.
+fn output_line(exe: &str, name: &str) -> String {
+    // shortcut: assumes the Windows tab uses PowerShell, upgrade when herdr reports its shell.
+    #[cfg(windows)]
+    // `; exit` closes the tab with the reader, as `exec` does on Unix.
+    return format!("& {} show {}; exit", cockpit_core::platform::ps_quote(exe), cockpit_core::platform::ps_quote(name));
+    #[cfg(unix)]
+    format!("exec {} show {}", quote(exe), quote(name))
 }
 
 /// The reader's view of a run's output: a log block over its file, read again every few seconds so a run that still
@@ -612,6 +637,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn the_cleanup_template_removes_only_merged_idle_worktrees_and_says_when_it_could_not() {
         let (dir, _, _) = world();
         let repos = dir.path().join("repos");
@@ -727,8 +753,16 @@ mod tests {
         assert!(refused.starts_with("kept auto/r-1 (1 uncommitted change"), "{refused}");
         assert!(wt.join("draft.md").is_file(), "never forced");
         std::fs::remove_file(wt.join("draft.md")).unwrap();
-        assert_eq!(clean(&mut store, Some("r"), Some("1"), 6).unwrap(), "removed 1 run worktree");
-        assert!(!wt.exists());
+        #[cfg(unix)]
+        {
+            assert_eq!(clean(&mut store, Some("r"), Some("1"), 6).unwrap(), "removed 1 run worktree");
+            assert!(!wt.exists());
+        }
+        #[cfg(windows)]
+        {
+            assert!(clean(&mut store, Some("r"), Some("1"), 6).unwrap_err().contains("cannot tell what runs in it"));
+            assert!(wt.exists());
+        }
     }
 
     #[test]
@@ -759,6 +793,158 @@ mod tests {
         assert_eq!(run_of(&doc, "s", &Value::Null).unwrap()["id"], "2");
         assert_eq!(run_of(&doc, "s", &json!("1")).unwrap()["id"], "1");
         assert_eq!(run_of(&doc, "t", &Value::Null).unwrap_err(), "t has not run yet");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_editor_line_keeps_the_shell_editor_and_literal_path() {
+        assert_eq!(edit_line("acme's routine.json"), format!("${{EDITOR:-vi}} {}", quote("acme's routine.json")));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_editor_line_uses_the_powershell_editor_or_notepad_with_a_literal_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let editor = dir.path().join("acme editor's.ps1");
+        let fallback = dir.path().join("fallback.txt");
+        std::fs::write(&editor, "[IO.File]::WriteAllText($env:SEEN, ($args | ConvertTo-Json -Compress))").unwrap();
+        let path = "C:/acme’s routines/'; throw 'injected.json";
+        let quoted = format!("\"{}\"", editor.display());
+        for chosen in [Some(editor.to_str().unwrap()), Some(quoted.as_str()), None, Some(" "), Some("\" \"")] {
+            let seen = dir.path().join("seen.json");
+            let fallback_seen = cockpit_core::platform::ps_quote(&fallback.to_string_lossy());
+            let line = format!(
+                "function notepad.exe {{ [IO.File]::WriteAllText({fallback_seen}, 'fallback'); [IO.File]::WriteAllText($env:SEEN, ($args | ConvertTo-Json -Compress)) }}; {}",
+                edit_line(path)
+            );
+            let mut command = std::process::Command::new("powershell.exe");
+            command.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &line]).env("SEEN", &seen);
+            if let Some(editor) = chosen {
+                command.env("EDITOR", editor);
+            } else {
+                command.env_remove("EDITOR");
+            }
+            let out = command.output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            assert_eq!(serde_json::from_str::<Value>(&std::fs::read_to_string(&seen).unwrap()).unwrap(), json!(path));
+            assert_eq!(fallback.exists(), chosen.is_none_or(|s| s.trim().trim_matches('"').trim().is_empty()));
+            let _ = std::fs::remove_file(&fallback);
+        }
+    }
+
+    #[cfg(windows)]
+    fn run_edit_line(editor: &str, path: &str, extra_path: Option<&std::path::Path>) -> std::process::Output {
+        let mut command = std::process::Command::new("powershell.exe");
+        command.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &edit_line(path)]).env("EDITOR", editor);
+        if let Some(dir) = extra_path {
+            let old = std::env::var_os("PATH").unwrap_or_default();
+            let joined = std::env::join_paths(std::iter::once(dir.to_path_buf()).chain(std::env::split_paths(&old))).unwrap();
+            command.env("PATH", joined);
+        }
+        command.output().unwrap()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_editor_with_flags_runs_the_command_with_the_flags_and_the_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let seen = dir.path().join("seen.txt");
+        std::fs::write(dir.path().join("acmeedit.cmd"), format!("@echo off\r\n>\"{}\" echo %*\r\n", seen.display())).unwrap();
+        let out = run_edit_line("acmeedit -w --reuse", "C:/acme routines/nightly.json", Some(dir.path()));
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(std::fs::read_to_string(&seen).unwrap().trim(), "-w --reuse \"C:/acme routines/nightly.json\"");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_editor_value_is_never_run_as_powershell_code() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("injected.txt");
+        let marker_ps = cockpit_core::platform::ps_quote(&marker.to_string_lossy());
+        for editor in [format!("x; New-Item {marker_ps}"), format!("$(New-Item {marker_ps})"), format!("x `n New-Item {marker_ps}")] {
+            let out = run_edit_line(&editor, "acme.json", None);
+            assert!(!out.status.success(), "{editor}");
+            assert!(!marker.exists(), "{editor} ran as code");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_output_reader_line_runs_in_powershell_with_literal_arguments() {
+        let dir = tempfile::tempdir().unwrap();
+        let tools = dir.path().join("acme's tools & logs");
+        std::fs::create_dir(&tools).unwrap();
+        let exe = tools.join("cockpit.ps1");
+        std::fs::write(&exe, "$args | ConvertTo-Json -Compress").unwrap();
+        let name = "routine-nightly's-output";
+        let line = output_line(&exe.to_string_lossy(), name);
+        assert!(line.starts_with("& '") && line.ends_with("; exit"), "{line}");
+        let out = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &line])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(serde_json::from_slice::<Value>(&out.stdout).unwrap(), json!(["show", name]));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_output_reader_line_runs_the_reader_and_nothing_else_for_any_path_or_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("ran.txt");
+        let folders = ["acme ‘tools’ & $env_X", "100% (a) [b] {c} #d ~e !f ^g ,h ;i `j", "acme’s‚‛ ’; tools", "it's here"];
+        for (n, folder) in folders.iter().enumerate() {
+            let tools = dir.path().join(folder);
+            std::fs::create_dir(&tools).unwrap();
+            let exe = tools.join("cockpit.ps1");
+            // To a UTF-8 file: the console's own code page would turn the curly quotes of the name into plain ones.
+            let seen = dir.path().join("args.json");
+            std::fs::write(&exe, "[IO.File]::WriteAllText($env:SEEN, ($args | ConvertTo-Json -Compress))").unwrap();
+            let name = format!("routine-x’; Set-Content '{}' hi; ’-{n}-output", marker.display());
+            let line = output_line(&exe.to_string_lossy(), &name);
+            let out = std::process::Command::new("powershell.exe")
+                .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &line])
+                .env("SEEN", &seen)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{folder}: {}", String::from_utf8_lossy(&out.stderr));
+            assert_eq!(serde_json::from_str::<Value>(&std::fs::read_to_string(&seen).unwrap()).unwrap(), json!(["show", name]), "{folder}");
+            assert!(!marker.exists(), "{folder}: the name ran as a command");
+        }
+    }
+
+    #[test]
+    fn the_output_log_command_reads_a_native_path_with_spaces_and_quotes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("acme's run output.log");
+        std::fs::write(&path, "demo output\n").unwrap();
+        let view = output_view("output", &path, 7);
+        let command = view["blocks"][0]["command"].as_str().unwrap();
+        let out = cockpit_core::platform::args(&mut std::process::Command::new(cockpit_core::platform::shell()), ["-c", command])
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8(out.stdout).unwrap(), "demo output\n");
+    }
+
+    #[test]
+    fn the_output_log_command_reads_paths_the_shell_would_otherwise_expand_or_run() {
+        let dir = tempfile::tempdir().unwrap();
+        for (n, name) in ["$HOME & 100%", "a;b (c) {d} [e]", "`x` !y ^z #w ~v", "it’s ‘q’ ,m =n +o @p"].iter().enumerate() {
+            let folder = dir.path().join(name);
+            std::fs::create_dir(&folder).unwrap();
+            let path = folder.join(format!("run {n}.log"));
+            std::fs::write(&path, format!("demo {n}\n")).unwrap();
+            let view = output_view("output", &path, 7);
+            let command = view["blocks"][0]["command"].as_str().unwrap();
+            let out = cockpit_core::platform::args(&mut std::process::Command::new(cockpit_core::platform::shell()), ["-c", command])
+                .current_dir(dir.path())
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{name}: {}", String::from_utf8_lossy(&out.stderr));
+            assert_eq!(String::from_utf8(out.stdout).unwrap(), format!("demo {n}\n"), "{name}");
+        }
     }
 
     #[test]

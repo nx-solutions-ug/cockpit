@@ -107,7 +107,7 @@ export default class Sidebar {
         return text ? JSON.parse(text) : null;
       },
       tail: async (session) => {
-        const r = await exec("sh", ["-c", TAIL_SCRIPT, "sh", session], { timeout: 5000 });
+        const r = await exec(await hub.tool("sh"), ["-c", hub.shellScript(TAIL_SCRIPT), "sh", session], { timeout: 5000 });
         return r.code === 0 ? r.stdout : null;
       },
     });

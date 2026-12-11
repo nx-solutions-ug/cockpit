@@ -15,6 +15,7 @@ import { parseFlowchart, flowGraph, laidOut, Graph, graphSize, Sequence, sequenc
 import { DiffView } from "./diff.js";
 import { windowHidden } from "./front.js";
 import { CodeBlocks, segments } from "./codeblock.js";
+import { MOD } from "./mod.js";
 
 const ICON = {
   markdown: "file-text", stats: "chart-column", table: "table", chart: "chart-column", flow: "workflow", mermaid: "workflow", blueprint: "map", sequence: "list-ordered",
@@ -68,7 +69,7 @@ const PENDING_MS = 10_000;
 function shownInLayout(app) {
   const walk = (node, ok) => {
     if (!node || typeof node !== "object") return null;
-    if (node.content?.mod === "cockpit" && node.content?.props?.app === app) return ok && !node.hidden;
+    if (node.content?.mod === MOD && node.content?.props?.app === app) return ok && !node.hidden;
     for (const child of node.children ?? []) {
       const visible = ok && !node.hidden && !child.hidden && (node.type !== "stack" || (node.active ?? node.children?.[0]?.id) === child.id);
       const found = walk(child, visible);
@@ -292,7 +293,7 @@ export default class Show {
     const script = `mkdir -p "$(dirname "$1")" && { [ -s "$1" ] || ${fetch}; } && ${size}`;
     cx.spawn(async (cx) => {
       try {
-        const r = await exec("sh", ["-c", script, "sh", `${appHome()}/${rel}`, pic.src]);
+        const r = await exec(await hub.tool("sh"), ["-c", hub.shellScript(script), "sh", `${appHome()}/${rel}`, pic.src]);
         const dims = [...r.stdout.matchAll(/(\d+) ?x ?(\d+)/g)].pop();
         const w = Number(/pixelWidth: (\d+)/.exec(r.stdout)?.[1] ?? dims?.[1]), h = Number(/pixelHeight: (\d+)/.exec(r.stdout)?.[1] ?? dims?.[2]);
         this.images.set(pic.key, r.code === 0 ? { state: "ready", rel, w: w || 800, h: h || 500 } : { state: "failed", error: r.stderr.trim() || "could not read the picture" });

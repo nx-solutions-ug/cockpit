@@ -19,7 +19,16 @@ Claude Code ─── plugin hooks ─────────── cockpit CLI
 ```
 
 - **One mod, many views.** Herdr refuses imports outside a mod's folder, so every place uses the `cockpit` mod with
-  `props.app`: `sidebar`, `todo`, `inbox`, ..., `palette`, `menu`, `kit`. `main.js` maps names to view classes.
+  `props.app`: `sidebar`, `todo`, `inbox`, ..., `palette`, `menu`, `kit`. `views.js` maps names to view classes,
+  `main.js` wraps the one a block names, and `mod.js` says which mod folder the copy runs in (`MOD`) and which view a
+  block with no `props.app` gets (`APP`, none in the layout's mod). Every place the code names the mod goes through
+  `MOD`: an overlay's `mod`, an icon's `mods/<mod>/icons/…` path.
+- **Packages.** `packages/<name>/mods/cockpit-<name>/` is a view (or several: `hub`) as a mod of its own, for the
+  Herdr gallery's mods list: `scripts/packages.mjs` copies the view's module and every module it imports from
+  `app/mods/cockpit/` as they are, writes `mod.js` (the package's `MOD` and `APP`), `views.js` (its views) and
+  `mod.json` from `packages/packages.json`, and refuses a module that imports outside the package or names the
+  layout's mod. A package's copy draws `installPanel` (ui.js) while the home has no `cockpit.json`. Each package
+  carries a `RECIPE.md` and a `preview.png`; the gallery lists a folder that has both.
 - **Rust keeps the logic, JS draws.** A view's model is built by its app crate and served by the hub (`view`, and
   pushed on `subscribe`); edits are hub actions (`act`). TUI and GUI never drift.
 - **Frontend.** `cockpit_core::frontend` picks the herdr TUI (`herdr` CLI) or the Herdr app (`herdr-app do`, `hc`)
@@ -38,7 +47,7 @@ Claude Code ─── plugin hooks ─────────── cockpit CLI
    The hub rebuilds the view when one of `docs` changes, a file in `dirs` changes, or after its own action, and pushes
    it only when it differs. `cockpit_todo::gui` is the reference, with its test.
 2. **JS**: `app/mods/cockpit/<app>.js`, a class with `init(props, cx)`, `render(cx)`, optional `key(e, cx)` (returns true
-   when it used the key), `command(c, cx)` and `close()`; add it to `VIEWS` in `main.js`. The layout already has a
+   when it used the key), `command(c, cx)` and `close()`; add it to `VIEWS` in `views.js`. The layout already has a
    block `{ "mod": "cockpit", "props": { "app": "<app>" } }` in the `center` stack. `todo.js` is the reference.
 3. Every TUI key and action exists, as a visible button with its key as a `Kbd` hint, plus the pointer patterns below.
 
@@ -305,14 +314,28 @@ bar); floating on the root, the `queue` drawer (right edge, 44px peek, shown onl
   `panel:<show|review|runbook|files|changes>`, `cmd-j` `next-waiting`, `cmd-shift-j`/`cmd-shift-u` `next:blocked`/
   `next:done`, `cmd-g` `pr`, `cmd-l` `ticket`, `cmd-alt-r` `resume`, `cmd-r` → `cockpit.recap` (view `agents`' popup),
   `cmd-/` the keys sheet. `cmd-alt-q` → `cockpit.queue` (the queue dialog) is the queue drawer's own.
-- **Code** (`code.js`, `{app: "code", file, line?, terminal?, tab?}`): a file in a pane beside the agent, to read and edit:
-  syntax highlighting, ⌘S saves (refused when the file changed on disk since it was opened), the agent's edits show
-  as it makes them, and Markdown gets a live preview beside it (⌘⇧V). "Ask the agent" turns a note on the file, or on
-  some lines (`12-18: …`), into a one-comment review. `openCode(file, {terminal, line})` keeps one per tab; `e` in
-  Review opens the file under the cursor, and `cockpit.code:open:<path>` any file. In Cockpit Chat the file opens in
-  the side panel beside the chat instead (`{app: "code", panel: true}` in `panel-body`, reading shared
-  `cockpit.code.panel` = {file, line, terminal, at, back}); its Close gives the panel back to what it showed, or closes
-  it. The chat's messages link their bare paths and URLs, and a code
+- **Code** (`code.js`, `{app: "code", file, line?, terminal?, tab?}`): files in a pane beside the agent, to read and edit,
+  each in a tab (`cockpit.code.tabs`, at most 12): a single click elsewhere opens a temporary tab (its name in italics)
+  that the next one replaces, and editing it or a double click keeps it; ⌘W closes, ⌘⇧[ and ⌘⇧] move, a tab's menu
+  closes others or the saved ones, copies the path, reveals it in Files or opens it in the person's editor. ⌘F finds
+  (case, whole words, patterns), ⌘⌥F replaces (Replace all asks past 20), `:42` in the field goes to a line. A strip on
+  the right marks what changed since HEAD (`editing.js`'s `lineChanges`, Myers over lines, 300 ms after the last key)
+  and the `±N` chip jumps to the next change; a status row says size, lines, line ends and language. Typing wraps a
+  selection in a pair, continues a Markdown list, ⌘/ comments lines, ⌥↑ ⌥↓ move them, ⌘⇧D duplicates;
+  `.editorconfig` sets the indent. ⌘S saves (refused when the file changed on disk since it was opened: a bar offers
+  Load or Keep mine), the agent's edits show as it makes them, and Markdown gets a live preview beside it (⌘⇧V). "Ask
+  the agent" (⌘⇧A) turns a note on the file, or on the lines selected (`12-18: …`), into a one-comment review.
+  `openCode(file, {terminal, line, col, temporary})` keeps one editor per tab, an open one taking the file as a new tab
+  (`cockpit.code.next`); `e` in Review opens the file under the cursor, and `cockpit.code:open:<path>` any file. In
+  Cockpit Chat the file opens in the side panel beside the chat instead (`{app: "code", panel: true}` in `panel-body`,
+  reading shared `cockpit.code.panel` = {file, line, col, temporary, terminal, at, back}); its Close gives the panel
+  back to what it showed, or closes it.
+- **Go to file** (`goto.js`, `match.js`, ⌘P, `cockpit.goto`): a popup over the window listing the project's files
+  (`git ls-files --cached --others --exclude-standard`, else `find`, at most 20,000, kept a minute per project), ranked
+  as words in any order (a whole name, then its stem, its start, a word start, inside the name, the folders, letters in
+  order; a word with a `/` looks at the whole path), recent files first (`cockpit.goto.recent`), each with its git mark.
+  `name:12` goes to a line; ⏎ opens in cockpit's editor, ⌘⏎ puts `@path` in the chat's box (`chat:insert:`), ⇧⏎ in the
+  person's own editor. The chat's messages link their bare paths and URLs, and a code
   span holding only one (`textlinks.js`): a path opens here (`path:12` on its line), a folder or an image in the system's
   own app, a URL in the browser; the local images an answer names show under it, each opened full size with a click.
   Ported from yama-lei/herdr-editor-layout's editor (Apache-2.0);
@@ -571,16 +594,27 @@ where its agent has them (`cycle`, `focus` in its row of the table), the mode is
 agent's own ⇧⇥ until its footer shows the mode picked (one that asks less going through the confirm), and Focus a click
 that types `/focus` once it rests.
 
-**Files and Changes** (`files.js`, `changes.js`, `projects.js`). In Cockpit Chat the side panel's Files and Changes are
-cockpit's, unless `chat.projectPanels` is off. The chat view's `session.repos` names the git repositories its agent
+**Files, Git and Search** (`files.js`, `git.js`, `search.js`, `projects.js`). In Cockpit Chat the side panel's Files and
+Changes are cockpit's, unless `chat.projectPanels` is off; the Changes slot (⌃⌘5) holds the Git panel. The chat view's `session.repos` names the git repositories its agent
 works in, the latest first, as `[{path, name, branch?, branches?}]`: its folder's own and those its calls changed or
 went into (a file written, a `cd`, a path under its folder in a command), never one only read. The chat shares them
 with its folder (`cockpit.panel.where`); Files lists the folder as a tree opened down to each of them, marked, with a
-repository outside the folder listed above it and every changed file coloured by its git status, and Changes shows
-their uncommitted changes one at a time, a switcher of pills on top (`Pills` from `pills.js`, each repo with its count
-of changed files), its header naming the one shown and its branch (`name · branch`, the chat's `branch`, else `git
-rev-parse --abbrev-ref HEAD`), with each file's diff and a commit of the one shown. Review follows the latest of them
-too, with the same pills to pick another.
+repository outside the folder listed above it, every changed file marked by its git status and what git ignores dimmed
+(`git check-ignore`); a filter finds any file of the project (Go to file's listing and ranking), a menu makes, renames,
+duplicates (each refusing to overwrite) and trashes files (Finder's Trash, or the Recycle Bin on Windows), and the file open in the editor is marked
+(revealed on `cockpit.files.reveal`). A watch on the folder reads the tree again after a change. Git shows one
+repository at a time (pills switch between them): Work lists the conflicts, the staged and the unstaged files with
+their line counts, stages and unstages a file (hover `+`/`−`) or a hunk (a click on its header in the diff below, `git
+apply --cached [-R]` of `gitlog.js`'s `hunkPatch`), sets a file aside in a stash of its own, and commits what is staged
+(everything when nothing is); History draws the branches as lanes (`gitlog.js`'s `lanes`, at most 6) with their refs,
+author and age, a commit's message, files and diff under it; Refs lists branches, remotes, tags and stashes (apply,
+pop, drop). Fetch, pull `--ff-only` and push sit in the header; nothing merges, rebases, resets or forces, and every
+write checks first that HEAD has not moved and no `index.lock` is held. Its diffs are the review view's with the scopes
+`staged`, `unstaged` and `commit` (`commit: <sha>`), limited to `paths`. Search (⌃⌘6, ⌘⇧F switches it with Files)
+runs ripgrep (`git grep` where it is missing) as you type inside a repository, with case, whole words, patterns, globs
+to include and exclude and ignored files; results group by file, a click opens the match in a temporary tab, F4 steps
+through them. Replace all shows every change as a diff first and writes only once confirmed, leaving a match whose file
+moved since; the last replacement can be undone. Review follows the latest repository too, with the same pills.
 
 **The box** carries what the agent may do and which model answers it, both read from the session and set on it:
 `+` for a file, the permission mode, where it is, the model, and send. `/` completes the agent's own commands and
@@ -1019,7 +1053,9 @@ question, the herdr TUI runs or the events are not followed), when the `inbox`/`
     "context": 41,                           // the plugin's figure (percent), or null
     "cost": 1.84,                            // the session's estimate from its transcript (USD, view `usage`), or null
     "page": "https://…",                     // the page beside it, or null
-    "account": "/Users/me/.claude-work",     // the Claude Code config folder it runs on (facts' configDir), or null
+    "account": "/Users/me/.claude-work",     // the Claude Code config folder it runs on (facts' configDir; a driven session's
+                                             // is the hub's), or null
+    "account_name": "Work",                  // that account's name when the machine has several, else null: a chip on the row
     "time": {"agent_today": 3120, "ticket_today": 4800, "ticket_week": 18000},             // seconds, from the ledger
     "snoozed": {"until": 1793640000000, "label": "until 18:00"},                          // or null ("till done": until null)
     "dismissed": null,                       // {"at": ms} once the person dismissed what it waits on: `stage` is then
@@ -1254,8 +1290,11 @@ split over the tickets its cost book (`~/.cache/cockpit/costs/<session>.json`, t
 proportions; spend made on no ticket is booked under `(no ticket)`, which weighs in and is never shown. Every cost cockpit
 shows is this one, marked estimated: the inbox's ticket costs and their `ticket_estimate` history, Home's spend and each
 agent's `cost` in the agents view. Books of sessions that never got an estimate go after 30 days. Drawn by `usage.js` (the Usage
-sheet, each agent under its logo with its state, account and windows, from a quota bar, Home's spend tile or the
-palette's "Usage and limits"; ⇧R reads every agent's files again), `QuotaGroups` (as `QuotaBars`) in the sidebar and the
+sheet, from a quota bar, Home's spend tile or the palette's "Usage and limits": first whether each window will last
+(`pace.js`: where its pace heads by its reset, when it would run dry, its use split by project and its even pace as a
+tick), then where the tokens went today or over the 7 days (by project with each day's line, the biggest sessions, by
+model; the count's `projects`, `sessions` and `models`), then each agent under its logo with its state, account and
+windows; ⇧R reads every agent's files again), `QuotaGroups` (as `QuotaBars`) in the sidebar and the
 recap, each provider's logo and name over its windows, a provider with no source saying "not reported", one awaiting its source saying "no reading yet", and each provider's tightest window beside its logo in the Chat drawer, tinted with its text. In a shell:
 `cockpit usage [--json]` (without a hub, the windows at once and the tokens once counted), also the TUI palette's
 "Usage and limits".
@@ -1430,19 +1469,21 @@ effects, and only on this machine (refused off loopback):
  "repo": "api" /* a checkout of the repos folder */, "base": "main", "worktree": "new" /* or "here" */, "branch": "",
  "agent": "claude", "model": "", "effort": "high", "fast": true /* left out: the agent's own */, "mode": "plan",
  "existing": true, "dirty": true, "trust": "<setup hash>", "setup": false, "confirm": true, "path": "<folder>",
- "forkSetup": true, "driven": false, "lastRepo": false}             // set by fixes and options; lastRepo: no fallback repo
+ "forkSetup": true, "driven": false, "lastRepo": false,             // set by fixes and options; lastRepo: no fallback repo
+ "account": "~/.claude-work"}                                      // the config folder of the account it runs on; "" the default
 // → the plan
 {"ok": false, "kind": "ticket" /* prompt | pr */, "title": "ENG-412 Store and enforce daily quotas", "label": "eng-412",
  "place": "worktree" /* checkout | here | space | focus */, "repo": "api", "remote": "origin", "base": "main",
  "branch": "me/eng-412-…", "branchFrom": "template" /* typed | tracker | pr | current */, "path": "/…/.herdr/worktrees/api/me-eng-412-…",
  "cross": false, "setup": {"command": "npm ci", "hash": "…"}, "agent": "claude", "agentName": "Claude Code", "model": "",
  "effort": "high", "fast": true, "mode": "plan" /* "" for an agent whose table row takes none */, "prompt": "…",
+ "account": "/Users/me/.claude-work", "accountName": "Work" /* null with one account, or for an agent that picks none */,
  "steps": [{"id": "fetch" /* worktree | space | setup | agent | ticket, in the order they run */, "text": "fetch origin/main"}],
  "blockers": [{"step": "branch", "text": "The branch me/eng-412-… exists already",
                "fixes": [{"label": "Use it", "set": {"existing": true}}, {"label": "Rename", "set": {"branch": "me/eng-412-…-2"}}]}],
  "options": [{"label": "Use as a prompt", "set": {"source": "prompt"}}],
  "notes": ["Your checkout of api has 2 uncommitted changes: the worktree starts from origin without them"],
- "choices": {"repos": ["api", "web"], "agents": [{"id", "name", "icon", "installed", "models", "modes": [{"id", "label", "icon", "loud", "unasked", …}] /* the offered ones of `picks.modes`, for an agent whose row takes a mode */, "drives", "picks"}], "agent", "repo", "mode"}}
+ "choices": {"repos": ["api", "web"], "agents": [{"id", "name", "icon", "installed", "models", "modes": [{"id", "label", "icon", "loud", "unasked", …}] /* the offered ones of `picks.modes`, for an agent whose row takes a mode */, "drives", "picks", "accounts": [{"dir", "name", "default"}] /* with several accounts, for an agent whose row has `account_env` */}], "agent", "repo", "mode"}}
 ```
 
 - **Source.** A PR by its URL; a ticket the inbox or `tickets.keys` knows by its key or URL, or one the tracker
@@ -1452,7 +1493,13 @@ effects, and only on this machine (refused off loopback):
   `source` (a closed or merged PR or ticket, a ticket someone else holds), `repo`, `github`, `base` (unknown default
   branch, a typed base the remote lacks), `branch` (exists: Use it / Rename; not a branch name; nothing to name it
   after), `worktree` (a folder in the way: Use another folder; uncommitted changes when working in the checkout),
-  `setup` (new or changed: Run it / Skip it this time), `agent` (not installed; Full access not confirmed).
+  `setup` (new or changed: Run it / Skip it this time), `agent` (not installed; Full access not confirmed; an account
+  that is none of the machine's: Use the default account; a driven start on another account than the hub's: Start it
+  in a terminal).
+- **Accounts.** An agent whose table row names an `account_env` (Claude Code's `CLAUDE_CONFIG_DIR`) starts, on a machine
+  with several accounts, on the one picked, else the default (`claude.default`): the start's script exports that
+  variable before the setup and the agent. A session cockpit drives runs on the hub's own account only, since its
+  transcript is looked for there.
 - **Forks.** A fork's PR is fetched into `<remote>/pr/<n>` and checked out as the branch `pr/<n>`, never onto a branch
   of yours; a local `pr/<n>` that is not its head blocks. Setup stays off for a fork's code unless asked
   ("Run setup from the fork's tree"), and your checkout's git hooks run on it when its worktree is added.

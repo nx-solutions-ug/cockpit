@@ -2,6 +2,7 @@
 //! templates the config's `agents.commands` overrides. A template argument whose `{prompt}`, `{session}` or `{model}`
 //! has no value is dropped whole, so `start(None)` opens the agent at its prompt and `"-i {prompt}"` goes as one.
 
+use crate::platform;
 use std::path::Path;
 
 use serde_json::Value;
@@ -113,6 +114,9 @@ pub struct Agent {
     pub typing: Typing,
     /// The tools that start a subagent, a background job or a workflow, where measured. None where it has none known.
     pub tasks: Option<Tasks>,
+    /// The environment variable that names the config folder it runs on, which picks its account (Claude Code's
+    /// `CLAUDE_CONFIG_DIR`). None where it has none known.
+    pub account_env: Option<String>,
 }
 
 /// The tools of an agent that start work beside its turn: a subagent, a background job, a workflow. Each list names
@@ -313,6 +317,7 @@ impl Row<'_> {
             live: vec![],
             typing: Typing::default(),
             tasks: None,
+            account_env: None,
         }
     }
 }
@@ -645,6 +650,9 @@ fn control(list: &[&str]) -> Option<Vec<String>> {
 }
 
 /// The built-in table, before the config's overrides. Agents Herdr integrates; see `herdr integration --help`.
+/// The variable each agent reads its config folder from, which picks the account it runs on.
+const ACCOUNT_ENV: &[(&str, &str)] = &[("claude", "CLAUDE_CONFIG_DIR")];
+
 pub fn builtin() -> Vec<Agent> {
     ROWS.iter()
         .map(|row| {
@@ -673,6 +681,7 @@ pub fn builtin() -> Vec<Agent> {
                 background: v(background),
                 workflow: v(workflow),
             });
+            agent.account_env = ACCOUNT_ENV.iter().find(|(id, _)| *id == row.id).map(|(_, var)| var.to_string());
             agent
         })
         .collect()
@@ -1174,6 +1183,7 @@ fn laid_over(mut list: Vec<Agent>, overrides: &serde_json::Map<String, Value>) -
             live: vec![],
             typing: Typing::default(),
             tasks: None,
+            account_env: None,
         });
         let strs = |x: &Value| x.as_array().map(|a| a.iter().filter_map(|s| s.as_str().map(str::to_string)).collect::<Vec<_>>());
         if let Some(s) = o["name"].as_str() {
@@ -1492,8 +1502,7 @@ pub fn model_in(value: &Value, agent: &Agent) -> Option<String> {
 }
 
 fn runs(p: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    p.is_file() && p.metadata().is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+    platform::executable(p)
 }
 
 impl Agent {
@@ -1513,14 +1522,17 @@ impl Agent {
             return self.bin.clone();
         }
         let home = files::home();
-        let mut first = vec![home.join(".local/bin").join(&self.bin)];
+        let mut first = vec![home.join(".local/bin").join(platform::exe_name(&self.bin))];
         let mut last: Vec<std::path::PathBuf> = vec![];
         match self.id.as_str() {
-            "claude" => first.insert(0, home.join(".claude/local/claude")),
+            "claude" => first.insert(0, home.join(".claude/local").join(platform::exe_name("claude"))),
             "codex" => last.push("/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex".into()),
             _ => {}
         }
+        #[cfg(unix)]
         let on_path = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).map(|d| d.join(&self.bin)).collect::<Vec<_>>()).unwrap_or_default();
+        #[cfg(windows)]
+        let on_path = platform::which(&self.bin);
         first.into_iter().chain(on_path).chain(last).find(|p| runs(p)).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| self.bin.clone())
     }
 
@@ -1552,7 +1564,10 @@ impl Agent {
     /// What to type for it in a shell: its bare name when that is what PATH finds, else its full path.
     pub fn command(&self) -> String {
         let path = self.path();
+        #[cfg(unix)]
         let on_path = std::env::var_os("PATH").and_then(|p| std::env::split_paths(&p).map(|d| d.join(&self.bin)).find(|p| runs(p)));
+        #[cfg(windows)]
+        let on_path = platform::which(&self.bin);
         if on_path.is_some_and(|p| p.to_string_lossy() == path) { self.bin.clone() } else { path }
     }
 

@@ -4,16 +4,23 @@
 
 <h1 align="center">cockpit</h1>
 
-<p align="center"><b>See every coding agent you are running, and what it is working on.</b><br>
-Claude Code, Codex and the other agents Herdr runs, each shown with its ticket, pull request, CI run and deploy,<br>
-and which of them are waiting for an answer. Your reviews, mail, runbooks, meetings and releases are one key away.</p>
+<p align="center"><b>The most complete workspace for software engineers.</b><br>
+Chat with Claude Code, Codex and every agent Herdr runs, review their work and ship it, all in one window.</p>
 
 <p align="center"><a href="https://quaresc.github.io/cockpit/"><b>Website</b></a> ·
 <a href="https://quaresc.github.io/cockpit/desktop.html">Herdr APP</a> ·
 <a href="https://quaresc.github.io/cockpit/terminal.html">Herdr TUI</a> ·
 <a href="https://github.com/quaresc/cockpit/releases">Changelog</a></p>
 
-<p align="center"><img src="../app/preview.png" width="100%" alt="cockpit in the Herdr app: an agent with its page in a browser beside it, its session's links, and the inbox, mail, runbook and meetings views"></p>
+<p align="center"><img src="../app/preview.png" width="100%" alt="cockpit: the unified chat, review, the side browser, runbooks, routines, the inbox, charts, quota limits and links"></p>
+
+## What you get
+
+- **Unified chat**: every agent in tabs, with a composer that picks the mode, model and effort.
+- **Review and browser**: comment a line of the agent's diff, or a spot on its page, and it gets your note.
+- **Inbox, releases, runbooks and routines**: your PRs, CI, tickets and deploys, and agents on a schedule.
+- **Show**: agents draw charts, tables, diagrams and questions beside their session.
+- **Links and limits**: each agent's PR, ticket, CI and Slack thread one click away, and your quota left.
 
 ## Install
 
@@ -34,8 +41,10 @@ cockpit setup
 ```
 
 > [!NOTE]
-> In the Herdr app, the gallery installs the layout in [`app/`](../app/). It shows cockpit's data, so install cockpit
-> as above too.
+> In the Herdr app, the gallery installs the layout in [`app/`](../app/): the whole window, with every view wired
+> together. To keep a layout of your own, take its parts as mods instead, from [`packages/`](../packages/):
+> [links](../packages/links/), [browser](../packages/browser/), [show](../packages/show/), [review](../packages/review/) and
+> [hub](../packages/hub/). Either way it shows cockpit's data, so install cockpit as above too.
 
 `cockpit update` updates every part later; cockpit also tells you when a new version is out, and after an update asks
 once about the options it brought (`cockpit options` lists them all). In the Herdr app, **Cockpit settings** at the
