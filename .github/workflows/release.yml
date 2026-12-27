@@ -17,11 +17,13 @@ permissions:
 
 jobs:
   cut:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, coolify]
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      # cut-release.sh runs cargo update; the self-hosted runner's image has no Rust.
+      - uses: dtolnay/rust-toolchain@stable
       - name: Bump the version and write its changelog section
         id: cut
         env:
